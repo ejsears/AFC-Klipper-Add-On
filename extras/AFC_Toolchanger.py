@@ -14,7 +14,7 @@ from __future__ import annotations
 import traceback
 from configparser import Error as error
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
@@ -23,8 +23,11 @@ if TYPE_CHECKING:
     from extras.AFC_lane import AFCLane, MoveDirection, AFCHomingPoints
     from extras.AFC_functions import afcFunction
     from extras.AFC_stepper import AFCExtruderStepper
+    from extras.AFC_extruder import AFCExtruder
+    from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
+    from extras.gcode_move import GCodeMove
 
-try: from extras.AFC_utils import ERROR_STR
+try: from extras.AFC_utils import ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
 try: from extras.AFC_unit import afcUnit
@@ -35,6 +38,46 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
+
+
+class AFCToolGcodeTransform:
+    """
+    Gcode move transform that adds the active tool's gcode offsets to every move.
+    """
+    def __init__(self) -> None:
+        """
+        Starts without an active tool, `next_transform` is set when the transform is installed.
+        """
+        self.next_transform: Any = None
+        self.tool: Optional[AFCExtruder] = None
+
+    def move(self, newpos: List[float], speed: float) -> None:
+        """
+        Apply the active tool's offsets then pass the move to the next transform.
+
+        :param newpos: Target position, x/y/z followed by extruder
+        :param speed: Move speed
+        """
+        tool = self.tool
+        if tool is not None:
+            newpos = ([newpos[0] + tool.gcode_x_offset,
+                       newpos[1] + tool.gcode_y_offset,
+                       newpos[2] + tool.gcode_z_offset] + newpos[3:])
+        self.next_transform.move(newpos, speed)
+
+    def get_position(self) -> List[float]:
+        """
+        Position of the toolhead with the active tool's offsets taken back out.
+
+        :return List[float]: Position, x/y/z followed by extruder
+        """
+        position: List[float] = self.next_transform.get_position()
+        tool = self.tool
+        if tool is None:
+            return position
+        return ([position[0] - tool.gcode_x_offset,
+                 position[1] - tool.gcode_y_offset,
+                 position[2] - tool.gcode_z_offset] + position[3:])
 
 
 class AfcToolchanger(afcUnit):
@@ -56,6 +99,119 @@ class AfcToolchanger(afcUnit):
                                          self.cmd_AFC_SET_TOOLHEAD_LED,
                                          self.cmd_AFC_SET_TOOLHEAD_LED_help,
                                          self.cmd_AFC_SET_TOOLHEAD_LED_options)
+
+        self.functions.register_commands(self.afc.show_macros, "AFC_VERIFY_TOOL_DETECTED",
+                                         self.cmd_AFC_VERIFY_TOOL_DETECTED,
+                                         self.cmd_AFC_VERIFY_TOOL_DETECTED_help,
+                                         self.cmd_AFC_VERIFY_TOOL_DETECTED_options)
+
+        self.gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, 'gcode_macro')
+        self.gcode_move: GCodeMove = self.printer.load_object(config, 'gcode_move')
+        # Registers ROUNDED_G0 for dock macros
+        self.printer.load_object(config, 'AFC_rounded_path')
+
+        self.transform = AFCToolGcodeTransform()
+        self.active_tool: Optional[AFCExtruder] = None
+        self.detected_tool: Optional[AFCExtruder] = None
+        self.has_detection: bool = False
+        self.fan_tool: Optional[AFCExtruder] = None
+        self.pending_fan_speed: Optional[float] = None
+        self.swapping: bool = False
+
+    def handle_connect(self) -> None:
+        """
+        Makes sure klipper-toolchanger is not loaded, it uses the same gcode commands.
+        """
+        super().handle_connect()
+        if self.printer.lookup_object("toolchanger", None) is not None:
+            error_str = ("[toolchanger] from klipper-toolchanger is loaded together with "
+                         f"[AFC_Toolchanger {self.name}]. AFC now does toolchanging natively, "
+                         "remove klipper-toolchanger sections from your config.")
+            raise error(error_str)
+
+    def handle_ready(self) -> None:
+        """
+        Finds the tool mounted at startup, and installs the offset transform when this unit has
+        tools AFC swaps natively.
+        """
+        super().handle_ready()
+        tools = self._unit_tools()
+        with_pin = [tool for tool in tools if tool.detect_state != DETECT_UNAVAILABLE]
+        if (with_pin
+            and len(with_pin) != len(tools)):
+            error_str = (f"[AFC_Toolchanger {self.name}] some tools have a detection_pin and "
+                         "some do not. Either every tool needs a detection_pin or none.")
+            raise error(error_str)
+        self.has_detection = len(with_pin) > 0
+        self._update_detected_tool()
+        if any(tool.uses_native_swap() for tool in tools):
+            self.transform.next_transform = self.gcode_move.set_move_transform(self.transform,
+                                                                               force=True)
+        self._adopt_detected_tool()
+        if any(tool.fan_name for tool in tools):
+            self._register_fan_commands()
+
+    def _unit_tools(self) -> List[AFCExtruder]:
+        """
+        Extruders that belong to this toolchanger unit.
+
+        :return List[AFCExtruder]: The unit's extruders
+        """
+        return [tool for tool in self.afc.tools.values() if tool.tc_unit_obj is self]
+
+    def _update_detected_tool(self) -> None:
+        """
+        Sets `detected_tool` to the one mounted tool, or None if none or several are detected.
+        """
+        mounted = [tool for tool in self._unit_tools() if tool.detect_state == DETECT_PRESENT]
+        self.detected_tool = mounted[0] if len(mounted) == 1 else None
+
+    def _adopt_detected_tool(self) -> None:
+        """
+        Makes the detected tool the active one when no tool is active, so its offsets and fan
+        apply. Pins only report after startup and never while a swap is running, and an
+        active tool is only changed by a swap so a bouncing pin can't move the offsets.
+        """
+        tool = self.detected_tool
+        if (self.swapping
+            or self.active_tool is not None
+            or tool is None):
+            return
+        self.active_tool = tool
+        self.transform.tool = tool
+        if tool.fan_name:
+            self.fan_tool = tool
+            self.pending_fan_speed = None
+
+    def note_detect_change(self, eventtime: float) -> None:
+        """
+        Called by a tool's detection pin callback when its state changed.
+
+        :param eventtime: Time of the pin change
+        """
+        self._update_detected_tool()
+        self._adopt_detected_tool()
+
+    def get_status(self, eventtime: Optional[float] = None) -> Dict[str, Any]:
+        """
+        Unit status, also exposed to toolchanger gcode templates as `toolchanger`.
+
+        :param eventtime: Time of the status request
+        :return Dict[str, Any]: Unit status plus active/detected tool info
+        """
+        response: Dict[str, Any] = super().get_status(eventtime)
+        tools = sorted(self._unit_tools(), key=lambda tool: tool.tool_number)
+        active = self.active_tool
+        detected = self.detected_tool
+        response['name'] = self.name
+        response['tool'] = active.name if active is not None else None
+        response['tool_number'] = active.tool_number if active is not None else -1
+        response['detected_tool'] = detected.name if detected is not None else None
+        response['detected_tool_number'] = detected.tool_number if detected is not None else -1
+        response['has_detection'] = self.has_detection
+        response['tool_names'] = [tool.name for tool in tools]
+        response['tool_numbers'] = [tool.tool_number for tool in tools]
+        return response
 
     def system_Test(self, cur_lane: AFCLane, delay: float, assignTcmd: str, enable_movement: bool,
                     gcmd: AFCGcmd):
@@ -114,6 +270,22 @@ class AfcToolchanger(afcUnit):
         """
         return True, 0, AFCMoveWarning.NONE
 
+    def _find_tool(self, tool_key: str) -> Optional[AFCExtruder]:
+        """
+        Look up a tool by toolhead extruder name (`extruder1`) or AFC_extruder name (`e1`).
+
+        :param tool_key: Extruder name to look up
+        :return Optional[AFCExtruder]: The tool, None if not found
+        """
+        # Tools are keyed by toolhead extruder name, the AFC_extruder name can differ from it
+        tool = self.afc.tools.get(tool_key)
+        if tool is None:
+            for afc_extruder in self.afc.tools.values():
+                if afc_extruder.name == tool_key:
+                    tool = afc_extruder
+                    break
+        return tool
+
     cmd_AFC_SELECT_TOOL_help = "Select specified tool"
     cmd_AFC_SELECT_TOOL_options = {
         "TOOL": {"type": "string", "default": "extruder"}
@@ -133,16 +305,7 @@ class AfcToolchanger(afcUnit):
         ```
         """
         tool_key = gcmd.get("TOOL")
-        # First try by dictionary key
-        tool = self.afc.tools.get(tool_key)
-        # Now try with afc_extruder.name since adding custom AFC_extruder name, tools need to be
-        # looked up this way now since the key for tools is extruder name not AFC_extruder name.
-        # This way both extruder and e0 should lookup successfully.
-        if tool is None:
-            for afc_extruder in self.afc.tools.values():
-                if afc_extruder.name == tool_key:
-                    tool = afc_extruder
-                    break
+        tool = self._find_tool(tool_key)
 
         if tool:
             if tool.tc_lane is not None:
@@ -155,7 +318,7 @@ class AfcToolchanger(afcUnit):
     cmd_AFC_UNSELECT_TOOL_help = "Unselects and docks current tool on shuttle"
     def cmd_AFC_UNSELECT_TOOL(self, gcmd: GCodeCommand):
         """
-        Unselects current tool loaded in shuttle by calling klipper-toolchanger UNSELECT_TOOL
+        Unselects the current tool and docks it, using the tool's dropoff_gcode or custom_unselect
 
         Usage
         -----
@@ -167,7 +330,6 @@ class AfcToolchanger(afcUnit):
         AFC_UNSELECT_TOOL
         ```
         """
-        #TODO: Update description text once moved away from KTC
         self._increase_unselect()
         current_extruder = self.afc.function.get_current_extruder_obj()
         self.afc.current_state = State.TOOL_DOCK
@@ -177,8 +339,10 @@ class AfcToolchanger(afcUnit):
             and current_extruder.custom_unselect):
             self.logger.info(f"Running custom unselect: {current_extruder.custom_unselect}")
             self.afc.run_script(f"{current_extruder.custom_unselect}", gcmd=gcmd)
-        else:
-            self.afc.run_script("UNSELECT_TOOL", gcmd=gcmd)
+        elif not self._native_swap(None, gcmd):
+            if current_extruder:
+                current_extruder.status = State.IDLE
+            return
 
         self.afc.function.handle_activate_extruder(0, gcmd=gcmd)
 
@@ -199,19 +363,17 @@ class AfcToolchanger(afcUnit):
             current_extruder.status = State.IDLE
 
 
-    def tool_swap(self, lane: AFCLane, set_start_time=True, *, gcmd: AFCGcmd):
+    def tool_swap(self, lane: AFCLane, set_start_time: bool=True, *, gcmd: AFCGcmd) -> bool:
         """
         Perform a tool swap operation for the specified lane.
 
-        This function handles switching the active extruder/toolhead to the one associated with the given lane.
-        It saves the current toolhead position, updates internal state, and issues a SELECT_TOOL command
-        to switch to the correct extruder. This is primarily used in multi-extruder/toolchanger setups.
+        Docks the active tool and picks up the lane's tool, either with `custom_tool_swap` or
+        with the tools' dropoff_gcode/pickup_gcode. Errors are reported through AFC_error.
 
         :param lane: The lane object whose extruder/toolhead should be activated.
         :param set_start_time: Set true to set a starting time for afcDeltaTime.
         :param gcmd: command context to run the select/swap macros through, if any
-
-        :return: None
+        :return bool: True if the swap finished, False if an error was reported
         """
         if set_start_time:
             self.afc.afcDeltaTime.set_start_time()
@@ -225,28 +387,22 @@ class AfcToolchanger(afcUnit):
         lane.extruder_obj.next_pickup = True
         self._increase_unselect()
         self.afc.function.log_toolhead_pos("Before toolswap: ")
-        # Save the current position before switching tools and subtract offsets
-        for i in range(0, 3):
-            self.afc.last_gcode_position[i] -= self.afc.gcode_move.base_position[i]
-        # Perform a tool swap by selecting the appropriate extruder based on the lane's extruder object.
         self.afc.afcDeltaTime.log_with_time("Performing tool swap")
-        name = lane.extruder_obj.th_extruder_name
-        tool_index = 0 if name == "extruder" else int(name.replace("extruder", ""))
 
         if lane.extruder_obj.custom_tool_swap:
-            self.logger.info(f"Running custom select: {lane.extruder_obj.custom_tool_swap}")
-            self.afc.run_script(f"{lane.extruder_obj.custom_tool_swap}", gcmd=gcmd)
+            self._custom_swap(lane, gcmd)
+            success = True
         else:
-            self.afc.run_script('SELECT_TOOL T={}'.format(tool_index), gcmd=gcmd)
+            success = self._native_swap(lane, gcmd)
         lane.extruder_obj.next_pickup = False
 
         if current_extruder:
             current_extruder.status = State.IDLE
 
-        # Switching toolhead extruders, this is mainly for setups with multiple extruders
-        lane.activate_toolhead_extruder()
-        # Need to call again since KTC activate callback happens before switching to new extruder
-        # TODO: Take double call out once transitioned away from KTC
+        if not success:
+            lane.extruder_obj.status = State.IDLE
+            return False
+
         self.afc.function.handle_activate_extruder(0, gcmd=gcmd)
 
         self.afc.toolhead.wait_moves()
@@ -257,12 +413,287 @@ class AfcToolchanger(afcUnit):
         # Update the base position and homing position after the tool swap.
         self.afc.base_position   = list(self.afc.gcode_move.base_position)
         self.afc.homing_position = list(self.afc.gcode_move.homing_position)
+
+        self.afc.function.log_toolhead_pos("After toolswap: ")
+        lane.extruder_obj.estats.tool_selected.increase_count()
+        return True
+
+    def _custom_swap(self, lane: AFCLane, gcmd: AFCGcmd) -> None:
+        """
+        Swap with the extruder's `custom_tool_swap` macro. The macro can change the gcode base
+        position, so the saved position is kept relative to it.
+
+        :param lane: Lane whose extruder to swap to
+        :param gcmd: command context the macro is run through
+        """
+        # Save the current position before switching tools and subtract offsets
+        for i in range(0, 3):
+            self.afc.last_gcode_position[i] -= self.afc.gcode_move.base_position[i]
+        self.logger.info(f"Running custom select: {lane.extruder_obj.custom_tool_swap}")
+        self.afc.run_script(f"{lane.extruder_obj.custom_tool_swap}", gcmd=gcmd)
+        # Switching toolhead extruders, this is mainly for setups with multiple extruders
+        lane.activate_toolhead_extruder()
         # Update the last_gcode_position to reflect the new base position after the tool swap.
         for i in range(0, 3):
             self.afc.last_gcode_position[i] += self.afc.gcode_move.base_position[i]
 
-        self.afc.function.log_toolhead_pos("After toolswap: ")
-        lane.extruder_obj.estats.tool_selected.increase_count()
+    def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
+        """
+        Dock the active tool with its dropoff_gcode and pick up the lane's tool with its
+        pickup_gcode. Gcode offsets are zeroed while docking so macros work in toolhead
+        coordinates. The position is not moved back here, AFC restores it after the toolchange.
+
+        :param lane: Lane whose tool to pick up, None to only dock the active tool
+        :param gcmd: command context the templates are run through
+        :return bool: True if the swap finished, False if an error was reported
+        """
+        new_tool = lane.extruder_obj if lane is not None else None
+        old_tool = self.active_tool
+        if new_tool is old_tool:
+            if lane is not None:
+                lane.activate_toolhead_extruder()
+            return True
+
+        first_tool = cast("AFCExtruder", old_tool or new_tool)
+        start = self._start_position(new_tool)
+        context: Dict[str, Any] = {
+            'dropoff_tool': old_tool.name if old_tool is not None else None,
+            'pickup_tool': new_tool.name if new_tool is not None else None,
+            'start_position': start,
+            'restore_position': start,
+        }
+        state_saved = False
+        self.swapping = True
+        try:
+            self.afc.run_script("SAVE_GCODE_STATE NAME=_afc_toolchange", gcmd=gcmd)
+            state_saved = True
+            self._run_template(first_tool.before_change_gcode, first_tool, context, gcmd)
+            self.transform.tool = None
+            self.gcode_move.reset_last_position()
+            self.afc.run_script("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", gcmd=gcmd)
+            if old_tool is not None:
+                self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
+            self.active_tool = new_tool
+            if lane is not None:
+                lane.activate_toolhead_extruder()
+            self._transfer_fan(new_tool, gcmd)
+            if new_tool is not None:
+                self._run_template(new_tool.pickup_gcode, new_tool, context, gcmd)
+                if self.has_detection:
+                    self._verify_detected(new_tool)
+                self._run_template(new_tool.after_change_gcode, new_tool, context, gcmd)
+            self.transform.tool = new_tool
+            self.gcode_move.reset_last_position()
+            self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
+        except self.printer.command_error as e:
+            self._recover_from_swap_error(state_saved, gcmd)
+            error_str = f"Tool change failed on {self.name}: {e}"
+            self.afc.error.AFC_error(error_str, pause=self.function.in_print(), gcmd=gcmd)
+            return False
+        finally:
+            self.swapping = False
+        return True
+
+    def _recover_from_swap_error(self, state_saved: bool, gcmd: AFCGcmd) -> None:
+        """
+        After a failed swap the mounted tool is only known when detection pins are available.
+        Puts that tool and the saved gcode offsets back.
+
+        :param state_saved: True if the gcode state was saved before the failure
+        :param gcmd: command context the state restore is run through
+        """
+        self.active_tool = self.detected_tool if self.has_detection else None
+        self.transform.tool = self.active_tool
+        if state_saved:
+            self.gcode_move.reset_last_position()
+            self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
+
+    def _start_position(self, tool: Optional[AFCExtruder]) -> Dict[str, float]:
+        """
+        Current gcode position as toolhead coordinates for `tool`, given to templates as
+        `start_position` and `restore_position`.
+
+        :param tool: Tool whose gcode offsets to include, None for no offsets
+        :return Dict[str, float]: X, Y and Z position
+        """
+        status = self.gcode_move.get_status()
+        position = status['gcode_position']
+        origin = status['homing_origin']
+        offsets = ([tool.gcode_x_offset, tool.gcode_y_offset, tool.gcode_z_offset]
+                   if tool is not None else [0.0, 0.0, 0.0])
+        return {axis: position[i] + origin[i] + offsets[i] for i, axis in enumerate("XYZ")}
+
+    def _run_template(self, template: TemplateWrapper, tool: AFCExtruder,
+                      extra_context: Dict[str, Any], gcmd: AFCGcmd) -> None:
+        """
+        Render a tool gcode template and run it.
+
+        :param template: Template to run
+        :param tool: Tool exposed to the template as `tool`
+        :param extra_context: Extra template values like `pickup_tool` and `start_position`
+        :param gcmd: command context the rendered script is run through
+        """
+        context = {**self.gcode_macro.create_template_context(),
+                   'tool': tool.get_tool_status(),
+                   'toolchanger': self.get_status(),
+                   **extra_context}
+        self.afc.run_script(template.render(context), gcmd=gcmd)
+
+    def _verify_detected(self, expected: Optional[AFCExtruder]) -> None:
+        """
+        Waits for moves to finish and checks that the detection pins see the expected tool.
+
+        :param expected: Tool that should be mounted, None if no tool should be
+        """
+        self.afc.toolhead.wait_moves()
+        # Wait some more to allow tool sensors to update
+        self.reactor.pause(self.reactor.monotonic() + 0.2)
+        if self.detected_tool is not expected:
+            expected_name = expected.name if expected is not None else "None"
+            detected_name = self.detected_tool.name if self.detected_tool is not None else "None"
+            error_str = f"Expected tool {expected_name} but detected {detected_name}"
+            raise self.printer.command_error(error_str)
+
+    def _register_fan_commands(self) -> None:
+        """
+        Registers M106/M107 to control the part fan of the active tool. Part fans of tools need
+        to be `[fan_generic]`, a `[fan]` section registers the same commands.
+        """
+        if self.printer.lookup_object("fan", None) is not None:
+            error_str = (f"[AFC_Toolchanger {self.name}] tools have a fan but a [fan] section "
+                         "exists. Use [fan_generic] for the tool fans and remove [fan].")
+            raise error(error_str)
+        self.gcode.register_command("M106", self.cmd_M106, desc=self.cmd_M106_help)
+        self.gcode.register_command("M107", self.cmd_M107, desc=self.cmd_M107_help)
+
+    def _tool_for_fan_command(self, gcmd: GCodeCommand) -> Optional[AFCExtruder]:
+        """
+        Tool an M106/M107 command is for, the one numbered `P` or else the active tool.
+
+        :param gcmd: M106/M107 command
+        :return Optional[AFCExtruder]: The tool, None when no tool is active
+        """
+        number = gcmd.get_int("P", None)
+        if number is None:
+            return self.active_tool
+        for tool in self._unit_tools():
+            if tool.tool_number == number:
+                return tool
+        error_str = f"No tool with number {number} in [AFC_Toolchanger {self.name}]"
+        raise gcmd.error(error_str)
+
+    def _set_fan_speed(self, tool: Optional[AFCExtruder], speed: float,
+                       gcmd: AFCGcmd) -> None:
+        """
+        Sets the fan of `tool`. Without a tool fan the speed is kept and applied to the next
+        tool that is picked up.
+
+        :param tool: Tool whose fan to set
+        :param speed: Fan speed from 0.0 to 1.0
+        :param gcmd: command context the fan command is run through
+        """
+        if (tool is not None
+            and tool.fan_name):
+            self.afc.run_script(f"SET_FAN_SPEED FAN={tool.fan_name} SPEED={speed}", gcmd=gcmd)
+        else:
+            self.pending_fan_speed = speed
+
+    def _transfer_fan(self, new_tool: Optional[AFCExtruder], gcmd: AFCGcmd) -> None:
+        """
+        Moves the fan speed over to the fan of a newly picked up tool and stops the old fan.
+
+        :param new_tool: Tool that was picked up, None if only docking
+        :param gcmd: command context the fan commands are run through
+        """
+        if (new_tool is None
+            or not new_tool.fan_name
+            or new_tool is self.fan_tool):
+            return
+        speed = self.pending_fan_speed
+        if self.fan_tool is not None:
+            speed = self.fan_tool.fan.get_status(0)['speed']
+            self.afc.run_script(f"SET_FAN_SPEED FAN={self.fan_tool.fan_name} SPEED=0.0",
+                                gcmd=gcmd)
+        self.fan_tool = new_tool
+        if speed is not None:
+            self.pending_fan_speed = None
+            self.afc.run_script(f"SET_FAN_SPEED FAN={new_tool.fan_name} SPEED={speed}",
+                                gcmd=gcmd)
+
+    cmd_M106_help = "Set the part fan speed of the active tool"
+    def cmd_M106(self, gcmd: GCodeCommand) -> None:
+        """
+        Set the part fan speed of the active tool, or of the tool with extruder number `P`.
+
+        `S` - speed from 0 to 255, defaults to 255
+
+        `P` - extruder number of the tool, defaults to the active tool
+
+        Usage
+        -----
+        `M106 S<0-255> P<extruder number>`
+
+        Example
+        -----
+        ```
+        M106 S128
+        ```
+        """
+        tool = self._tool_for_fan_command(gcmd)
+        speed = gcmd.get_float('S', 255., minval=0.) / 255.
+        self._set_fan_speed(tool, speed, gcmd)
+
+    cmd_M107_help = "Turn off the part fan of the active tool"
+    def cmd_M107(self, gcmd: GCodeCommand) -> None:
+        """
+        Turn off the part fan of the active tool, or of the tool with extruder number `P`.
+
+        `P` - extruder number of the tool, defaults to the active tool
+
+        Usage
+        -----
+        `M107 P<extruder number>`
+
+        Example
+        -----
+        ```
+        M107
+        ```
+        """
+        tool = self._tool_for_fan_command(gcmd)
+        self._set_fan_speed(tool, 0.0, gcmd)
+
+    cmd_AFC_VERIFY_TOOL_DETECTED_help = "Check that the expected tool is mounted"
+    cmd_AFC_VERIFY_TOOL_DETECTED_options = {
+        "EXTRUDER": {"type": "string", "default": ""}
+    }
+    def cmd_AFC_VERIFY_TOOL_DETECTED(self, gcmd: GCodeCommand) -> None:
+        """
+        Errors if the tool seen by the detection pins is not the expected one. Does nothing when
+        tools have no detection_pin. Dock macros can call this in the middle of a pickup path.
+
+        `EXTRUDER` - extruder of the expected tool, defaults to the active tool
+
+        Usage
+        -----
+        `AFC_VERIFY_TOOL_DETECTED EXTRUDER=<extruder_name>`
+
+        Example
+        -----
+        ```
+        AFC_VERIFY_TOOL_DETECTED EXTRUDER=extruder1
+        ```
+        """
+        if not self.has_detection:
+            return
+        tool_key = gcmd.get("EXTRUDER", "")
+        tool = self.active_tool
+        if tool_key:
+            tool = self._find_tool(tool_key)
+            if tool is None:
+                error_str = f"Key:{tool_key} invalid for EXTRUDER"
+                raise gcmd.error(error_str)
+        self._verify_detected(tool)
 
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"
     cmd_AFC_SET_TOOLHEAD_LED_options = {

@@ -1744,8 +1744,9 @@ class afc:
         self.function.check_absolute_mode("TOOL_LOAD")
 
         # If the current extruder is not the one associated with the lane, switch to it.
-        if self.function.get_current_extruder() != cur_lane.extruder_obj.th_extruder_name:
-            cur_lane.tool_swap(gcmd=gcmd)
+        if (self.function.get_current_extruder() != cur_lane.extruder_obj.th_extruder_name
+            and not cur_lane.tool_swap(gcmd=gcmd)):
+            return False
 
         # After a tool swap the newly active extruder may already have a different lane
         # loaded (e.g. after a restart). Unload it before attempting to load the new lane.
@@ -2227,7 +2228,8 @@ class afc:
             # If the next extruder is specified and it is not the current extruder, perform a tool swap.
             if (next_extruder is not None
                 and self.function.get_current_extruder() != next_extruder):
-                next_lane.tool_swap(gcmd=gcmd)
+                if not next_lane.tool_swap(gcmd=gcmd):
+                    return False
 
                 # Lookup the current extruder and lane objects based on the next lane to load.
                 # This is necessary to ensure the correct extruder and lane are used for unloading.
@@ -2842,10 +2844,8 @@ class afc:
                     if self.afc_stats is not None:
                         self.afc_stats.increase_load_error_count(self)
             else:
-                # Calling handle activate extruder just to make sure lanes are synced as tool
-                # could have been changed with KTC SELECT_TOOL and lane might not be synced
-                # properly
-                # Take call out once transitioned away from KTC
+                # Make sure lanes are synced, the active extruder may have been changed outside
+                # of AFC (ACTIVATE_EXTRUDER) and the lane might not be synced properly
                 self.function.handle_activate_extruder(0, gcmd=gcmd)
                 self.logger.info("{} already loaded".format(cur_lane.name))
                 if not self.error_state and self.current_toolchange == -1:
@@ -3020,7 +3020,8 @@ class afc:
         ```
         """
         self.logger.debug(f"AFC_M104/M109 raw cmd: {gcmd.get_commandline()}")
-        # TODO: this currently does not work correctly when lanes are remapped and KTC calls M109
+        # TODO: this currently does not work correctly when lanes are remapped and a toolchanger
+        # pickup macro calls M109
         toolnum: int = gcmd.get_int('T', None, minval=0)
         temp: float  = gcmd.get_float('S', 0.0)
         deadband: float = gcmd.get_float('D', None)

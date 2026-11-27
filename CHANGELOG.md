@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [11-27-2026]
+### Added
+- AFC now does toolchanging natively and no longer needs klipper-toolchanger (KTC). Per-tool
+  `detection_pin`, `fan`, `gcode_x/y/z_offset`, `params_*` and `pickup_gcode`/`dropoff_gcode`/
+  `before_change_gcode`/`after_change_gcode` are set on `[AFC_extruder]`, with defaults on
+  `[AFC_Toolchanger]`. Includes `ROUNDED_G0`, `M106`/`M107` tool fan switching and
+  `AFC_VERIFY_TOOL_DETECTED`. See `docs/Toolchanger_Migration.md`. Re-run `install-afc.sh` after
+  updating so the new `AFC_rounded_path.py` is linked into Klipper.
+
+### Changed
+- `tool_swap` reports failures and stops the toolchange instead of continuing, when a dock or
+  pickup fails.
+- `AFC_Poop` finds the active tool's fan through AFC instead of KTC.
+
+### Removed
+- The `tool` option of `[AFC_extruder]`. Loading `[toolchanger]` from KTC together with
+  `[AFC_Toolchanger]` is now a config error. U1 `custom_tool_swap`/`custom_unselect` are unchanged.
+
 ## [11-24-2026]
 ### Fixed
 - A print whose file Moonraker doesn't have, such as the virtual job Kalico's `PRINT_PA_TOWER`
