@@ -452,13 +452,16 @@ class TestRunScript:
     """Covers afc.run_script's dispatch.
 
     On newer Kalico (`_rsfc_accepts_gcmd`), a real `gcmd` (anything other
-    than the literal `"callback"`) uses `gcmd.run_script` directly; the
-    literal `"callback"` uses `self.gcode.run_script` directly instead of
-    `run_script_from_command`, since the latter with no gcmd would create a
-    legacy g-code context on new Kalico that can't later re-acquire the
-    mutex. On everything else (`_rsfc_accepts_gcmd` is False), `gcmd` is
-    always run through `self.gcode.run_script_from_command`, regardless of
-    its value or of the gcode mutex's state.
+    than the literals `"callback"`/`"force_acquire"`) uses `gcmd.run_script`
+    directly; either of those two literals uses `self.gcode.run_script`
+    directly instead of `run_script_from_command`, since the latter with no
+    gcmd would create a legacy g-code context on new Kalico that can't later
+    re-acquire the mutex. On everything else (`_rsfc_accepts_gcmd` is
+    False), a real `gcmd` or the literal `"callback"` is always run through
+    `self.gcode.run_script_from_command`, regardless of the gcode mutex's
+    state; the literal `"force_acquire"` still goes through
+    `self.gcode.run_script` directly even here, since its whole point is to
+    never depend on Kalico's run_script_from_command capability.
     """
 
     def test_real_gcmd_and_new_kalico_uses_gcmd_run_script(self):
@@ -487,6 +490,25 @@ class TestRunScript:
         obj.gcode.get_mutex.return_value.test.return_value = True
 
         obj.run_script("PAUSE", "callback")
+
+        obj.gcode.run_script.assert_called_once_with("PAUSE")
+        obj.gcode.run_script_from_command.assert_not_called()
+
+    def test_force_acquire_and_new_kalico_uses_gcode_run_script_directly(self):
+        obj = _make_afc()
+        obj._rsfc_accepts_gcmd = True
+
+        obj.run_script("PAUSE", "force_acquire")
+
+        obj.gcode.run_script.assert_called_once_with("PAUSE")
+        obj.gcode.run_script_from_command.assert_not_called()
+
+    def test_force_acquire_and_new_kalico_ignores_mutex_state(self):
+        obj = _make_afc()
+        obj._rsfc_accepts_gcmd = True
+        obj.gcode.get_mutex.return_value.test.return_value = True
+
+        obj.run_script("PAUSE", "force_acquire")
 
         obj.gcode.run_script.assert_called_once_with("PAUSE")
         obj.gcode.run_script_from_command.assert_not_called()
@@ -520,6 +542,23 @@ class TestRunScript:
 
         obj.gcode.run_script_from_command.assert_called_once_with("PAUSE")
         obj.gcode.run_script.assert_not_called()
+
+    def test_force_acquire_without_new_kalico_uses_gcode_run_script_directly(self):
+        obj = _make_afc()
+
+        obj.run_script("PAUSE", "force_acquire")
+
+        obj.gcode.run_script.assert_called_once_with("PAUSE")
+        obj.gcode.run_script_from_command.assert_not_called()
+
+    def test_force_acquire_without_new_kalico_ignores_mutex_state(self):
+        obj = _make_afc()
+        obj.gcode.get_mutex.return_value.test.return_value = True
+
+        obj.run_script("PAUSE", "force_acquire")
+
+        obj.gcode.run_script.assert_called_once_with("PAUSE")
+        obj.gcode.run_script_from_command.assert_not_called()
 
     def test_without_new_kalico_mutex_held_still_uses_run_script_from_command(self):
         obj = _make_afc()
@@ -2326,6 +2365,56 @@ class TestToolLoad_DestExtruderAlreadyLoaded:
         target_lane.tool_swap.assert_not_called()
 
 
+# ── TOOL_LOAD: custom_load_cmd rejects gear-only loading before any movement ────
+# Unlike load_sequence's own copy of this check, this one must run before
+# tool_swap/TOOL_UNLOAD of another lane, since custom_load_cmd can never honor
+# load_to_gears and there is no reason to move filament first.
+
+class TestToolLoadCustomCmdGearOnlyRejectedBeforeUnload:
+    def test_rejected_before_unloading_the_other_lane(self):
+        obj, target_lane, loaded_lane, dest_extruder = _make_afc_for_dest_extruder_loaded()
+        target_lane.custom_load_cmd = "MY_CUSTOM_LOAD"
+        gcmd = MagicMock()
+
+        result = obj.TOOL_LOAD(target_lane, load_to_gears=True, gcmd=gcmd)
+
+        assert result is False
+        obj.TOOL_UNLOAD.assert_not_called()
+        obj.error.AFC_error.assert_called_once_with(
+            f"Lane {target_lane.name}: custom load command does not support gear-only loading.",
+            pause=False, gcmd=gcmd)
+
+    def test_pause_follows_in_print(self):
+        obj, target_lane, loaded_lane, dest_extruder = _make_afc_for_dest_extruder_loaded()
+        target_lane.custom_load_cmd = "MY_CUSTOM_LOAD"
+        obj.function.in_print.return_value = True
+        gcmd = MagicMock()
+
+        obj.TOOL_LOAD(target_lane, load_to_gears=True, gcmd=gcmd)
+
+        assert obj.error.AFC_error.call_args.kwargs["pause"] is True
+
+    def test_load_to_gears_false_does_not_reject_and_unloads_normally(self):
+        obj, target_lane, loaded_lane, dest_extruder = _make_afc_for_dest_extruder_loaded()
+        target_lane.custom_load_cmd = "MY_CUSTOM_LOAD"
+        gcmd = MagicMock()
+
+        obj.TOOL_LOAD(target_lane, load_to_gears=False, gcmd=gcmd)
+
+        obj.TOOL_UNLOAD.assert_called_once_with(loaded_lane, set_start_time=False, gcmd=gcmd)
+        obj.error.AFC_error.assert_not_called()
+
+    def test_no_custom_load_cmd_does_not_reject_and_unloads_normally(self):
+        obj, target_lane, loaded_lane, dest_extruder = _make_afc_for_dest_extruder_loaded()
+        target_lane.custom_load_cmd = None
+        gcmd = MagicMock()
+
+        obj.TOOL_LOAD(target_lane, load_to_gears=True, gcmd=gcmd)
+
+        obj.TOOL_UNLOAD.assert_called_once_with(loaded_lane, set_start_time=False, gcmd=gcmd)
+        obj.error.AFC_error.assert_not_called()
+
+
 # ── td1_present property ─────────────────────────────────────────────────────
 
 def _make_afc_for_td1(*, td1_present=False, last_td1_query=0.0,
@@ -3555,6 +3644,60 @@ class TestRestorePos:
         obj.function.log_toolhead_pos.assert_called_once_with(expected)
 
 
+# _reset_file_callback
+
+class TestResetFileCallback:
+    def _make(self):
+        obj = _make_afc()
+        obj.error = MagicMock()
+        obj.run_script = MagicMock()
+        obj.print_data_metadata = None
+        obj.save_vars = MagicMock()
+        obj.in_print_timer = None
+        obj.reactor = MagicMock()
+        return obj
+
+    def test_registers_a_new_timer(self):
+        obj = self._make()
+        new_timer = MagicMock()
+        obj.reactor.register_timer.return_value = new_timer
+        obj._reset_file_callback()
+        obj.reactor.unregister_timer.assert_not_called()
+        assert obj.in_print_timer is new_timer
+
+    def test_resets_error_and_pause_state(self):
+        obj = self._make()
+        obj._reset_file_callback()
+        obj.error.reset_failure.assert_called_once()
+        obj.run_script.assert_called_once_with('CLEAR_PAUSE', gcmd="sub_command")
+
+    def test_resets_toolchange_counters(self):
+        obj = self._make()
+        obj.number_of_toolchanges = 5
+        obj.current_toolchange = 3
+        obj.print_tool_temperatures = [200]
+        obj._reset_file_callback()
+        assert obj.number_of_toolchanges == 0
+        assert obj.current_toolchange == -1
+        assert obj.print_tool_temperatures == []
+
+    def test_resets_print_data_metadata_when_present(self):
+        obj = self._make()
+        obj.print_data_metadata = MagicMock()
+        obj._reset_file_callback()
+        obj.print_data_metadata.reset.assert_called_once()
+
+    def test_skips_print_data_metadata_reset_when_none(self):
+        obj = self._make()
+        obj.print_data_metadata = None
+        obj._reset_file_callback()
+
+    def test_saves_vars(self):
+        obj = self._make()
+        obj._reset_file_callback()
+        obj.save_vars.assert_called_once()
+
+
 # in_print_reactor_timer: moonraker None guard
 
 class TestInPrintReactorTimer:
@@ -3567,6 +3710,19 @@ class TestInPrintReactorTimer:
     def _make(self):
         obj = _make_afc()
         obj.in_print_timer = MagicMock()
+        obj.spool = MagicMock()
+        return obj
+
+    def _make_real(self):
+        """Built through the real `afc.__init__` with mocked dependencies, for the
+        resync tests, which also assert state and log output and so need a logger
+        that tracks messages instead of a bare mock."""
+        from tests.conftest import MockConfig, MockLogger, MockPrinter
+        config = MockConfig(name="AFC", printer=MockPrinter())
+        obj = afc(config)
+        obj.logger = MockLogger()
+        obj.in_print_timer = MagicMock()
+        obj.spool = MagicMock()
         return obj
 
     def test_skips_moonraker_call_when_moonraker_is_none(self):
@@ -3631,6 +3787,33 @@ class TestInPrintReactorTimer:
         obj.in_print_reactor_timer(0.0)
         assert not obj.print_data_metadata.method_calls
         assert obj.number_of_toolchanges == 0
+
+    def test_resyncs_extruder_map_table_when_in_print(self):
+        """GH #824: once the printer reports it's actually printing, AFC's mapping must be
+        resynced from snapmaker's print_task_config. This runs here, after the timer's delay,
+        rather than off a print-start event, so the printer has had time to finish updating its
+        own state first."""
+        obj = self._make_real()
+        obj.moonraker = None
+        obj.function.in_print.return_value = (True, "test.gcode")
+        obj.function.get_current_lane_obj.return_value = None
+        obj.in_print_reactor_timer(0.0)
+        obj.spool.resync_afc_mapping_from_extruder_map_table.assert_called_once_with(
+            gcmd="force_acquire")
+        assert obj.number_of_toolchanges == 0
+        assert obj.current_toolchange == -1
+        assert obj.logger.messages == [
+            ("debug", "In print: True, Filename: test.gcode"),
+            ("info", "Total number of toolchanges set to 0"),
+        ]
+
+    def test_does_not_resync_extruder_map_table_when_not_in_print(self):
+        obj = self._make_real()
+        obj.moonraker = None
+        obj.function.in_print.return_value = (False, None)
+        obj.in_print_reactor_timer(0.0)
+        obj.spool.resync_afc_mapping_from_extruder_map_table.assert_not_called()
+        assert obj.logger.messages == [("debug", "In print: False, Filename: None")]
 
     def test_finish_print_start_skips_buffer_update_when_lane_has_no_buffer(self):
         """Covers current_lane truthy but buffer_obj falsy in _finish_print_start."""
@@ -4056,6 +4239,166 @@ class TestLoadSequenceDefaultPathSuccess:
         assert not hasattr(lane.unit_obj, "unit_load_lane")
         lane.unit_obj.lane_tool_loaded_gears.assert_called_once_with(lane, gcmd=gcmd)
 
+    def test_tool_end_configured_delegates_to_load_to_tool_end(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        extruder.tool_end = "PA2"
+        afc.move_e_pos = MagicMock()
+        afc.load_to_tool_end = MagicMock(return_value=True)
+
+        result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is True
+        afc.load_to_tool_end.assert_called_once_with(lane, extruder, 0, gcmd=gcmd)
+        afc.move_e_pos.assert_called_once_with(extruder.tool_stn, extruder.tool_load_speed,
+                                               "tool stn")
+
+    def test_tool_end_failure_stops_before_tool_stn_move(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        extruder.tool_end = "PA2"
+        afc.move_e_pos = MagicMock()
+        afc.load_to_tool_end = MagicMock(return_value=False)
+
+        result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        assert result is False
+        afc.move_e_pos.assert_not_called()
+        # set_tool_loaded() would advance this to TOOLED
+        assert lane.status == AFCLaneState.TOOL_LOADED
+
+    def test_load_to_gears_skips_load_to_tool_end(self):
+        # Calibration loads to the gears and runs the tool_end stage itself
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        extruder.tool_end = "PA2"
+        afc.move_e_pos = MagicMock()
+        afc.load_to_tool_end = MagicMock(return_value=True)
+
+        result = afc.load_sequence(lane, hub, extruder, load_to_gears=True, gcmd=gcmd)
+
+        assert result is True
+        afc.load_to_tool_end.assert_not_called()
+        afc.move_e_pos.assert_not_called()
+
+    def test_tool_end_not_configured_skips_load_to_tool_end(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        afc.move_e_pos = MagicMock()
+        afc.load_to_tool_end = MagicMock(return_value=True)
+
+        afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
+
+        afc.load_to_tool_end.assert_not_called()
+        afc.move_e_pos.assert_called_once_with(extruder.tool_stn, extruder.tool_load_speed,
+                                               "tool stn")
+
+
+class TestLoadToToolEnd:
+    """Short extruder moves until the post extruder gear sensor (`tool_end`) triggers."""
+
+    def _make(self, triggers_after=None):
+        """
+        Build an afc with a lane and extruder whose `tool_end` triggers after N moves.
+
+        :param triggers_after: number of moves before `tool_end` triggers, None for never
+        :return tuple: afc, lane and extruder
+        """
+        from tests.conftest import MockConfig, MockLogger, MockPrinter
+        afc_obj = afc(MockConfig(name="AFC", printer=MockPrinter()))
+        afc_obj.logger = MockLogger()
+        afc_obj.afcDeltaTime = MagicMock()
+        lane = MagicMock()
+        lane.name = "lane1"
+        lane.short_move_dis = 10.0
+        extruder = MagicMock()
+        extruder.tool_load_speed = 25.0
+        extruder.tool_end_state = triggers_after == 0
+        moves = []
+
+        def _move(*args, **kwargs):
+            moves.append((args, kwargs))
+            if (triggers_after is not None
+                and len(moves) >= triggers_after):
+                extruder.tool_end_state = True
+
+        afc_obj.move_e_pos = MagicMock(side_effect=_move)
+        afc_obj.function.in_print.return_value = False
+        return afc_obj, lane, extruder
+
+    @staticmethod
+    def _failure_message(lane_name, in_print):
+        msg = ("filament failed to trigger post extruder gear toolhead sensor, CHECK FILAMENT PATH"
+               "\n||=====||====||==>--||\nTRG   LOAD   HUB   TOOL")
+        msg += (f"\nTo resolve set lane loaded with `SET_LANE_LOADED LANE={lane_name}` macro.")
+        msg += ("\nAlso might be a good idea to verify that post extruder gear toolhead sensor "
+                "is working.")
+        if in_print:
+            msg += "\nOnce issue is resolved click resume to continue printing"
+        return msg
+
+    def test_already_triggered_moves_nothing(self):
+        gcmd = MagicMock()
+        afc, lane, extruder = self._make(triggers_after=0)
+
+        result = afc.load_to_tool_end(lane, extruder, gcmd=gcmd)
+
+        assert result is True
+        afc.move_e_pos.assert_not_called()
+        afc.afcDeltaTime.log_with_time.assert_called_once_with("Filament loaded to post-sensor")
+        afc.error.handle_lane_failure.assert_not_called()
+        assert afc.logger.messages == []
+
+    def test_steps_short_moves_until_triggered(self):
+        gcmd = MagicMock()
+        afc, lane, extruder = self._make(triggers_after=3)
+
+        result = afc.load_to_tool_end(lane, extruder, gcmd=gcmd)
+
+        assert result is True
+        assert afc.move_e_pos.call_args_list == [call(10.0, 25.0, "Tool end", wait_tool=True)] * 3
+        assert extruder.tool_end_state is True
+        afc.afcDeltaTime.log_with_time.assert_called_once_with("Filament loaded to post-sensor")
+        afc.error.handle_lane_failure.assert_not_called()
+        assert afc.logger.messages == []
+
+    def test_fails_after_twenty_one_moves(self):
+        gcmd = MagicMock()
+        afc, lane, extruder = self._make(triggers_after=None)
+
+        result = afc.load_to_tool_end(lane, extruder, gcmd=gcmd)
+
+        assert result is False
+        assert afc.move_e_pos.call_count == 21
+        afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self._failure_message("lane1", in_print=False), gcmd=gcmd)
+        afc.afcDeltaTime.log_with_time.assert_not_called()
+        assert afc.logger.messages == []
+
+    def test_prior_attempts_count_toward_the_limit(self):
+        gcmd = MagicMock()
+        afc, lane, extruder = self._make(triggers_after=None)
+
+        result = afc.load_to_tool_end(lane, extruder, 5, gcmd=gcmd)
+
+        assert result is False
+        assert afc.move_e_pos.call_count == 16
+        afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self._failure_message("lane1", in_print=False), gcmd=gcmd)
+        assert afc.logger.messages == []
+
+    def test_failure_in_print_adds_resume_hint(self):
+        gcmd = MagicMock()
+        afc, lane, extruder = self._make(triggers_after=None)
+        afc.function.in_print.return_value = True
+
+        result = afc.load_to_tool_end(lane, extruder, gcmd=gcmd)
+
+        assert result is False
+        afc.error.handle_lane_failure.assert_called_once_with(
+            lane, self._failure_message("lane1", in_print=True), gcmd=gcmd)
+        assert afc.logger.messages == []
+
 
 class TestLoadSequenceToolStartVirtualSkip:
     """Covers the `cur_extruder.tool_start != "virtual"` guard on the pre-extruder
@@ -4438,7 +4781,8 @@ class TestLoadSequenceUnitLoadLane:
         result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
 
         assert result is True
-        lane.unit_obj.unit_load_lane.assert_called_once_with(lane, extruder, gcmd=gcmd)
+        lane.unit_obj.unit_load_lane.assert_called_once_with(
+            lane, extruder, load_to_gears=False, gcmd=gcmd)
         lane.set_tool_loaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
         lane.enable_buffer.assert_called_once_with(disable_fault=True)
         afc.save_vars.assert_called_once_with()
@@ -4451,9 +4795,20 @@ class TestLoadSequenceUnitLoadLane:
         result = afc.load_sequence(lane, hub, extruder, gcmd=gcmd)
 
         assert result is False
-        lane.unit_obj.unit_load_lane.assert_called_once_with(lane, extruder, gcmd=gcmd)
+        lane.unit_obj.unit_load_lane.assert_called_once_with(
+            lane, extruder, load_to_gears=False, gcmd=gcmd)
         lane.set_tool_loaded.assert_not_called()
         afc.save_vars.assert_not_called()
+
+    def test_load_to_gears_true_passed_through_to_unit_load_lane(self):
+        gcmd = MagicMock()
+        afc, lane, hub, extruder = self._make()
+        lane.unit_obj.unit_load_lane.return_value = True
+
+        afc.load_sequence(lane, hub, extruder, load_to_gears=True, gcmd=gcmd)
+
+        lane.unit_obj.unit_load_lane.assert_called_once_with(
+            lane, extruder, load_to_gears=True, gcmd=gcmd)
 
     def test_no_unit_load_lane_hook_falls_through_to_default_path(self):
         # Without the unit_load_lane hook, load_sequence must take the
@@ -4520,6 +4875,76 @@ class TestLoadSequenceUnitLoadLane:
         afc.move_e_pos.assert_not_called()
         lane.set_tool_loaded.assert_called_once_with(normal_toolchange=True, gcmd=gcmd)
         lane.enable_buffer.assert_called_once_with(disable_fault=True)
+        assert afc.save_vars.call_count == 2
+
+
+# ── load_sequence: custom_load_cmd rejects gear-only loading ───────────────────
+# New branch: custom_load_cmd is opaque user gcode, so load_sequence cannot
+# honor load_to_gears there and rejects it up front without running anything.
+
+class TestLoadSequenceCustomLoadCmdGearOnlyRejection:
+    def _make(self):
+        afc = _make_afc()
+        afc._check_extruder_temp = MagicMock(return_value=False)
+        afc.save_vars = MagicMock()
+        afc.run_script = MagicMock()
+        afc.park_pre_load = True
+        afc.park_pre_load_cmd = "PARK_PRE_LOAD_CMD"
+        lane = _make_afc_lane()
+        lane.custom_load_cmd = "MY_CUSTOM_LOAD"
+        lane.unit_obj = MagicMock(spec=[])
+        hub = MagicMock()
+        extruder = MagicMock()
+        return afc, lane, hub, extruder
+
+    def test_load_to_gears_true_returns_false_without_running_custom_cmd(self):
+        afc, lane, hub, extruder = self._make()
+        gcmd = MagicMock()
+
+        result = afc.load_sequence(lane, hub, extruder, load_to_gears=True, gcmd=gcmd)
+
+        assert result is False
+        # The rejection must happen before the pre-load macro and temperature
+        # prep run, since park_pre_load_cmd can itself extrude filament.
+        afc.run_script.assert_not_called()
+        afc._check_extruder_temp.assert_not_called()
+        afc.save_vars.assert_not_called()
+
+    def test_load_to_gears_true_reports_gear_only_error(self):
+        afc, lane, hub, extruder = self._make()
+        afc.function.in_print.return_value = True
+        gcmd = MagicMock()
+
+        afc.load_sequence(lane, hub, extruder, load_to_gears=True, gcmd=gcmd)
+
+        afc.error.AFC_error.assert_called_once_with(
+            f"Lane {lane.name}: custom load command does not support gear-only loading.",
+            pause=True, gcmd=gcmd)
+
+    def test_load_to_gears_true_pause_follows_in_print_false(self):
+        afc, lane, hub, extruder = self._make()
+        afc.function.in_print.return_value = False
+        gcmd = MagicMock()
+
+        afc.load_sequence(lane, hub, extruder, load_to_gears=True, gcmd=gcmd)
+
+        assert afc.error.AFC_error.call_args.kwargs["pause"] is False
+
+    def test_load_to_gears_false_runs_custom_cmd_normally(self):
+        afc, lane, hub, extruder = self._make()
+        lane.get_toolhead_pre_sensor_state.return_value = True
+        lane.set_tool_loaded = MagicMock()
+        lane.enable_buffer = MagicMock()
+        gcmd = MagicMock()
+
+        result = afc.load_sequence(lane, hub, extruder, load_to_gears=False, gcmd=gcmd)
+
+        assert result is not False
+        afc.run_script.assert_any_call("MY_CUSTOM_LOAD", gcmd=gcmd)
+        afc.run_script.assert_any_call("PARK_PRE_LOAD_CMD", gcmd=gcmd)
+        assert afc.run_script.call_count == 2
+        afc.error.AFC_error.assert_not_called()
+        assert lane.status == AFCLaneState.TOOL_LOADED
         assert afc.save_vars.call_count == 2
 
 

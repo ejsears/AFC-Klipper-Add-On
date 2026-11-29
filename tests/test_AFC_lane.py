@@ -201,6 +201,7 @@ def _make_afc_lane(fullname="AFC_stepper lane1"):
     lane.afc = MagicMock()
     lane.unit = "Turtle_1"
     lane.unit_obj = MagicMock()
+    lane.unit_obj.lane_load_state_follows_staging.return_value = False
     lane.hub_obj = None
     lane.buffer_obj = None
     lane.extruder_obj = MagicMock()
@@ -232,6 +233,10 @@ def _make_afc_lane(fullname="AFC_stepper lane1"):
     lane.gcode = MagicMock()
     lane.need_purge = False
     lane._afc_prep_done = False
+    lane.multi_color = []
+    lane.color_mode = ""
+    lane.custom_load_cmd = None
+    lane.filament_id = ""
     return lane
 
 
@@ -333,6 +338,72 @@ def _make_real_afc_lane(name="lane1", values=None):
         return AFCLane(config)
 
 
+class TestAFCLaneLoadState:
+    @staticmethod
+    def _lane(load_pin=None, follows=None, hub_pin=None):
+        values = {"load": load_pin} if load_pin else {}
+        lane = _make_real_afc_lane(values=values)
+        if follows is not None:
+            lane.unit_obj = MagicMock()
+            lane.unit_obj.lane_load_state_follows_staging.return_value = follows
+        lane.hub_obj = (None if hub_pin is None
+                        else MagicMock(is_virtual_pin=MagicMock(return_value=hub_pin == "virtual")))
+        return lane
+
+    def test_no_unit_yet_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", hub_pin="PB1")
+        assert lane.unit_obj is None
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is True
+
+    def test_unit_that_does_not_follow_staging_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", follows=False, hub_pin="PB1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+        lane.unit_obj.lane_load_state_follows_staging.assert_called_with(lane)
+
+    def test_real_hub_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1", hub_pin="PB1")
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is True
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+
+    def test_no_hub_reads_the_load_sensor(self):
+        lane = self._lane(load_pin="PA1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is False
+
+    def test_virtual_hub_follows_loaded_to_hub(self):
+        lane = self._lane(load_pin="PA1", hub_pin="virtual")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is False
+
+    def test_follows_staging_on_a_real_hub(self):
+        lane = self._lane(follows=True, hub_pin="PB1")
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+        lane._load_state = True
+        lane.loaded_to_hub = False
+        assert lane.load_state is False
+
+    def test_follows_staging_with_no_hub(self):
+        lane = self._lane(follows=True)
+        lane._load_state = False
+        lane.loaded_to_hub = True
+        assert lane.load_state is True
+
+
 class TestSelectorCalDis:
     def test_defaults_to_zero_when_selector_not_configured(self):
         lane = _make_real_afc_lane()
@@ -348,6 +419,51 @@ class TestSelectorCalDis:
     def test_reads_from_config_when_selector_also_configured(self):
         lane = _make_real_afc_lane(values={"selector": "PA5", "selector_cal_distance": 1.5})
         assert lane.selector_cal_dis == 1.5
+
+
+def _make_loader_lane(tool_end="PA2", custom_load_cmd=None, unit_loader=False):
+    """
+    Build a real lane with the given toolhead and loader setup.
+
+    :param tool_end: `pin_tool_end` value, None when not configured
+    :param custom_load_cmd: lane `custom_load_cmd`, None when not set
+    :param unit_loader: True when the lane's unit has its own `unit_load_lane`
+    :return AFCLane: lane under test
+    """
+    values = {"custom_load_cmd": custom_load_cmd} if custom_load_cmd else None
+    lane = _make_real_afc_lane(values=values)
+    spec = ["lane_loading", "unit_load_lane"] if unit_loader else ["lane_loading"]
+    lane.unit_obj = MagicMock(spec=spec)
+    lane.extruder_obj = MagicMock(tool_end=tool_end)
+    return lane
+
+
+class TestUsesStandardLoad:
+    def test_standard_lane_is_true(self):
+        assert _make_loader_lane().uses_standard_load() is True
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.custom_load_cmd == "MY_LOAD"
+        assert lane.uses_standard_load() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).uses_standard_load() is False
+
+
+class TestToolStnStartsAtToolEnd:
+    def test_standard_path_with_tool_end_is_true(self):
+        assert _make_loader_lane().tool_stn_starts_at_tool_end() is True
+
+    def test_no_tool_end_is_false(self):
+        assert _make_loader_lane(tool_end=None).tool_stn_starts_at_tool_end() is False
+
+    def test_custom_load_cmd_is_false(self):
+        lane = _make_loader_lane(custom_load_cmd="MY_LOAD")
+        assert lane.tool_stn_starts_at_tool_end() is False
+
+    def test_unit_load_lane_is_false(self):
+        assert _make_loader_lane(unit_loader=True).tool_stn_starts_at_tool_end() is False
 
 
 # ── _get_steppers: stepperless unit early return ─────────────────────────────
@@ -652,6 +768,57 @@ class TestSetPrintCurrent:
         lane.set_print_current(gcmd)
 
         lane.drive_stepper.set_print_current.assert_called_once_with(gcmd=gcmd)
+
+
+class TestResetDriveStepper:
+    def test_no_drive_stepper_returns_none(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = None
+
+        assert lane.reset_drive_stepper() is None
+
+    def test_sets_rotation_distance_to_base(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+        lane.drive_stepper.get_current_rotation_distance.return_value = 22.6789
+
+        lane.reset_drive_stepper()
+
+        lane.drive_stepper.update_rotation_distance.assert_called_once_with(1)
+
+    def test_returns_previous_rotation_distance(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+        lane.drive_stepper.get_current_rotation_distance.return_value = 22.6789
+
+        assert lane.reset_drive_stepper() == 22.6789
+
+
+class TestRestoreDriveStepper:
+    def test_no_drive_stepper_does_nothing(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = None
+
+        lane.restore_drive_stepper(22.6789)
+
+        # No AttributeError from calling into a None drive_stepper is itself
+        # the proof the guard fired.
+
+    def test_previous_rotation_distance_none_does_nothing(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+
+        lane.restore_drive_stepper(None)
+
+        lane.drive_stepper.set_current_rotation_distance.assert_not_called()
+
+    def test_restores_previous_rotation_distance(self):
+        lane = _make_real_afc_lane()
+        lane.drive_stepper = MagicMock()
+
+        lane.restore_drive_stepper(22.6789)
+
+        lane.drive_stepper.set_current_rotation_distance.assert_called_once_with(22.6789)
 
 
 class TestToolSwap:
@@ -1053,9 +1220,10 @@ class TestGetTd1DataUnitHook:
 
     def test_hook_returns_none_falls_through_to_default_logic(self):
         lane = self._make_no_device()
-        lane.unit_obj = MagicMock(spec=["capture_td1_data"])
+        lane.unit_obj = MagicMock(spec=["capture_td1_data", "lane_load_state_follows_staging"])
         lane.unit_obj.capture_td1_data.return_value = None
         gcmd = MagicMock()
+        lane.unit_obj.lane_load_state_follows_staging.return_value = False
 
         status, msg = lane.get_td1_data(gcmd)
 
@@ -1067,7 +1235,8 @@ class TestGetTd1DataUnitHook:
 
     def test_no_hook_falls_through_to_default_logic(self):
         lane = self._make_no_device()
-        lane.unit_obj = MagicMock(spec=[])
+        lane.unit_obj = MagicMock(spec=["lane_load_state_follows_staging"])
+        lane.unit_obj.lane_load_state_follows_staging.return_value = False
 
         status, msg = lane.get_td1_data(MagicMock())
 
@@ -1854,6 +2023,7 @@ def _make_lane_for_get_status(map_value):
     lane.color = ""
     lane.filament_name = ""
     lane.spool_vendor = ""
+    lane.filament_id = ""
     lane.multi_color = []
     lane.weight = 0
     lane.extruder_temp = None
@@ -2205,6 +2375,137 @@ def _get_cleared_payload(lane):
     return lane.afc.moonraker.send_lane_data.call_args[0][0]
 
 
+def _make_real_lane_for_colors():
+    """Build a lane through the real __init__, wired for lane_data and get_status."""
+    lane = _make_real_afc_lane()
+    lane.connect_done = True
+    lane.map = ["T0"]
+    lane._sent_lane_data_keys = []
+    lane.afc.tool_cmds = {}
+    lane.afc.moonraker = MagicMock()
+    lane.afc.function.get_filament_status = MagicMock(return_value="a:b")
+    lane.extruder_obj = MagicMock()
+    lane.extruder_obj.th_extruder_name = lane.extruder_obj.name = "extruder"
+    lane.espooler = MagicMock()
+    lane.espooler.espooler_values.full_weight = 1000
+    lane.unit_obj = MagicMock()
+    lane.buffer_status = lambda: "None"
+    return lane
+
+
+class TestRealLaneColorDefaults:
+    def test_new_lane_has_no_colors(self):
+        lane = _make_real_lane_for_colors()
+        assert lane.multi_color == []
+        assert lane.color_mode == ""
+
+
+class TestLaneDataColors:
+    def test_single_color_is_solid(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FF0000"
+        assert lane.lane_data_colors() == (["#FF0000"], "solid")
+
+    def test_multi_color_keeps_mode(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["#FFD700", "C0C0C0"]
+        lane.color_mode = "coaxial"
+        assert lane.lane_data_colors() == (["#FFD700", "#C0C0C0"], "coaxial")
+
+    def test_multi_color_without_mode_is_gradient(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        assert lane.lane_data_colors() == (["#AABBCC", "#001122"], "gradient")
+
+    def test_bare_hash_is_no_color(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#"
+        assert lane.lane_data_colors() == ([], "")
+
+    def test_empty_color_is_no_color(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = ""
+        assert lane.lane_data_colors() == ([], "")
+
+    def test_single_rgba_color_drops_alpha(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FF000080"
+        assert lane.lane_data_colors() == (["#FF0000"], "solid")
+        assert lane.color == "#FF000080"
+
+    def test_multi_rgba_colors_drop_alpha(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["FF000080", "#00FF00FF"]
+        lane.color_mode = "coaxial"
+        assert lane.lane_data_colors() == (["#FF0000", "#00FF00"], "coaxial")
+
+
+class TestSendLaneDataColors:
+    def test_single_color_is_solid(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FF0000"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["colors"] == ["#FF0000"]
+        assert payload["value"]["color_mode"] == "solid"
+
+    def test_multi_color_lists_every_color(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#FFD700"
+        lane.multi_color = ["FFD700", "C0C0C0"]
+        lane.color_mode = "coaxial"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["color"] == "#FFD700"
+        assert payload["value"]["colors"] == ["#FFD700", "#C0C0C0"]
+        assert payload["value"]["color_mode"] == "coaxial"
+
+    def test_multi_color_without_mode_is_gradient(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["color_mode"] == "gradient"
+
+    def test_no_color_gives_empty_list(self):
+        lane = _make_real_lane_for_colors()
+        lane.color = "#"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["colors"] == []
+        assert payload["value"]["color_mode"] == ""
+
+
+class TestClearLaneDataColors:
+    def test_colors_are_cleared(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        lane.color_mode = "coaxial"
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["colors"] == []
+        assert payload["value"]["color_mode"] == ""
+
+
+class TestGetStatusColors:
+    def test_new_lane_reports_no_colors(self):
+        lane = _make_real_lane_for_colors()
+        response = lane.get_status()
+        assert response["multi_color_hexes"] == []
+        assert response["color_mode"] == ""
+
+    def test_color_mode_reported_live(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        lane.color_mode = "coaxial"
+        response = lane.get_status()
+        assert response["multi_color_hexes"] == ["AABBCC", "001122"]
+        assert response["color_mode"] == "coaxial"
+
+    def test_colors_persisted_when_saving_to_file(self):
+        lane = _make_real_lane_for_colors()
+        lane.multi_color = ["AABBCC", "001122"]
+        lane.color_mode = "gradient"
+        response = lane.get_status(save_to_file=True)
+        assert response["multi_color_hexes"] == ["AABBCC", "001122"]
+        assert response["color_mode"] == "gradient"
+
+
 class TestGetStatusSpoolVendor:
     def test_spool_vendor_reported(self):
         lane = _make_lane_for_get_status(["T0"])
@@ -2232,6 +2533,53 @@ class TestGetStatusSpoolVendor:
         lane.filament_name = "Overture Gray ASA"
         response = lane.get_status()
         assert response["filament_name"] == "Overture Gray ASA"
+
+
+def _make_real_lane_for_filament_id():
+    """A real AFCLane, mapped to T0, with moonraker and get_status's helpers mocked."""
+    lane = _make_real_afc_lane()
+    lane.connect_done = True
+    lane.map = ["T0"]
+    lane.afc.moonraker = MagicMock()
+    lane.afc.function = MagicMock()
+    lane.afc.function.get_filament_status.return_value = "a:b"
+    return lane
+
+
+class TestGetStatusFilamentId:
+    def test_filament_id_reported_live(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        response = lane.get_status()
+        assert response["filament_id"] == "OFDSrzZ8"
+
+    def test_filament_id_persisted_when_saving_to_file(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        response = lane.get_status(save_to_file=True)
+        assert response["filament_id"] == "OFDSrzZ8"
+
+
+class TestSendLaneDataFilamentId:
+    def test_filament_id_is_published(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["filament_id"] == "OFDSrzZ8"
+
+    def test_filament_id_empty_when_unset(self):
+        """An unset id is published as an empty string rather than omitted."""
+        lane = _make_real_lane_for_filament_id()
+        payload = _get_sent_payload(lane)
+        assert payload["value"]["filament_id"] == ""
+
+
+class TestClearLaneDataFilamentId:
+    def test_filament_id_is_cleared(self):
+        lane = _make_real_lane_for_filament_id()
+        lane.filament_id = "OFDSrzZ8"
+        payload = _get_cleared_payload(lane)
+        assert payload["value"]["filament_id"] == ""
 
 
 class TestSendLaneDataExtruderIndex:
