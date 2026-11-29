@@ -759,15 +759,15 @@ def load_config_prefix(config: ConfigWrapper) -> AfcToolchanger:
     if backend == "native":
         return AfcToolchanger(config)
 
-    if backend == "hotend_changer":
-        # Imported here since AFC_hotend_changer subclasses AfcToolchanger from this module
-        try: from extras.AFC_hotend_changer import AfcHotendChanger
-        except: raise error(ERROR_STR.format(import_lib="AFC_hotend_changer",
+    if backend == "atc":
+        # Imported here since AFC_atc subclasses AfcToolchanger from this module
+        try: from extras.AFC_atc import AfcAtc
+        except: raise error(ERROR_STR.format(import_lib="AFC_atc",
                                              trace=traceback.format_exc()))
-        return AfcHotendChanger(config)
+        return AfcAtc(config)
 
     error_str = (f"[{config.get_name()}] invalid backend '{backend}', "
-                 "valid options: hotend_changer, native")
+                 "valid options: atc, native")
     raise error(error_str)
 
 def load_config(config: ConfigWrapper):

@@ -262,12 +262,12 @@ class TestLoadConfigPrefix:
         instance = load_config_prefix(_make_config_for_init(values={"backend": "Native"}))
         assert type(instance) is AfcToolchanger
 
-    def test_hotend_changer_backend_regardless_of_case(self):
+    def test_atc_backend_regardless_of_case(self):
         from extras.AFC_Toolchanger import load_config_prefix
-        from extras.AFC_hotend_changer import AfcHotendChanger
-        config = _make_config_for_init(values={"backend": "Hotend_Changer"})
+        from extras.AFC_atc import AfcAtc
+        config = _make_config_for_init(values={"backend": "Atc"})
         instance = load_config_prefix(config)
-        assert type(instance) is AfcHotendChanger
+        assert type(instance) is AfcAtc
 
     def test_invalid_backend_raises_listing_valid_options(self):
         from configparser import Error as ConfigError
@@ -276,16 +276,16 @@ class TestLoadConfigPrefix:
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] invalid backend 'bogus', "
-                                  "valid options: hotend_changer, native")
+                                  "valid options: atc, native")
 
-    def test_hotend_changer_import_failure_names_the_module(self, monkeypatch):
+    def test_atc_import_failure_names_the_module(self, monkeypatch):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
-        monkeypatch.setitem(sys.modules, "extras.AFC_hotend_changer", None)
-        config = _make_config_for_init(values={"backend": "hotend_changer"})
+        monkeypatch.setitem(sys.modules, "extras.AFC_atc", None)
+        config = _make_config_for_init(values={"backend": "atc"})
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
-        assert str(exc.value).startswith("Error trying to import AFC_hotend_changer, "
+        assert str(exc.value).startswith("Error trying to import AFC_atc, "
                                          "please rerun install-afc.sh")
 
 
