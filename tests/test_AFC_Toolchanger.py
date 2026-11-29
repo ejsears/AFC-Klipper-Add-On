@@ -252,6 +252,42 @@ class TestLoadConfigPrefix:
         instance = load_config_prefix(config)
         assert isinstance(instance, AfcToolchanger)
 
+    def test_default_backend_is_the_base_class(self):
+        from extras.AFC_Toolchanger import load_config_prefix
+        instance = load_config_prefix(_make_config_for_init())
+        assert type(instance) is AfcToolchanger
+
+    def test_native_backend_is_the_base_class_regardless_of_case(self):
+        from extras.AFC_Toolchanger import load_config_prefix
+        instance = load_config_prefix(_make_config_for_init(values={"backend": "Native"}))
+        assert type(instance) is AfcToolchanger
+
+    def test_hotend_changer_backend_regardless_of_case(self):
+        from extras.AFC_Toolchanger import load_config_prefix
+        from extras.AFC_hotend_changer import AfcHotendChanger
+        config = _make_config_for_init(values={"backend": "Hotend_Changer"})
+        instance = load_config_prefix(config)
+        assert type(instance) is AfcHotendChanger
+
+    def test_invalid_backend_raises_listing_valid_options(self):
+        from configparser import Error as ConfigError
+        from extras.AFC_Toolchanger import load_config_prefix
+        config = _make_config_for_init(values={"backend": "bogus"})
+        with pytest.raises(ConfigError) as exc:
+            load_config_prefix(config)
+        assert str(exc.value) == ("[AFC_Toolchanger my_tc] invalid backend 'bogus', "
+                                  "valid options: hotend_changer, native")
+
+    def test_hotend_changer_import_failure_names_the_module(self, monkeypatch):
+        from configparser import Error as ConfigError
+        from extras.AFC_Toolchanger import load_config_prefix
+        monkeypatch.setitem(sys.modules, "extras.AFC_hotend_changer", None)
+        config = _make_config_for_init(values={"backend": "hotend_changer"})
+        with pytest.raises(ConfigError) as exc:
+            load_config_prefix(config)
+        assert str(exc.value).startswith("Error trying to import AFC_hotend_changer, "
+                                         "please rerun install-afc.sh")
+
 
 class TestLoadConfig:
     def test_returns_afc_toolchanger_instance(self):
@@ -1186,6 +1222,20 @@ class TestUpdateDetectedTool:
         assert tool.detected_tool is None
 
 
+class TestSetActiveTool:
+    def test_sets_the_active_tool(self):
+        tool = _make_toolchanger()
+        ext = _make_native_tool(tool)
+        tool._set_active_tool(ext)
+        assert tool.active_tool is ext
+
+    def test_none_clears_the_active_tool(self):
+        tool = _make_toolchanger()
+        tool.active_tool = _make_native_tool(tool)
+        tool._set_active_tool(None)
+        assert tool.active_tool is None
+
+
 class TestAdoptDetectedTool:
     def _setup(self):
         tool = _make_toolchanger()
@@ -1234,6 +1284,12 @@ class TestAdoptDetectedTool:
         tool._adopt_detected_tool()
         assert tool.active_tool is None
         assert tool.transform.tool is None
+
+    def test_adoption_goes_through_set_active_tool(self):
+        tool, ext = self._setup()
+        tool._set_active_tool = MagicMock()
+        tool._adopt_detected_tool()
+        tool._set_active_tool.assert_called_once_with(ext)
 
 
 class TestNoteDetectChange:
@@ -1544,6 +1600,12 @@ class TestNativeSwap:
         assert tool.active_tool is new
         assert tool.transform.tool is new
 
+    def test_new_tool_is_set_through_set_active_tool(self):
+        tool, old, new, lane = self._setup()
+        tool._set_active_tool = MagicMock()
+        tool._native_swap(lane, _build_gcmd())
+        tool._set_active_tool.assert_called_once_with(new)
+
     def test_templates_get_dock_and_pickup_context(self):
         tool, old, new, lane = self._setup(new_offsets=(1.0, 2.0, 0.5))
         tool._native_swap(lane, _build_gcmd())
@@ -1823,6 +1885,15 @@ class TestRecoverFromSwapError:
         tool._recover_from_swap_error(False, _build_gcmd())
         assert tool.active_tool is ext
         assert tool.transform.tool is ext
+
+    def test_recovery_goes_through_set_active_tool(self):
+        tool = _make_native_toolchanger()
+        ext = _make_native_tool(tool)
+        tool.detected_tool = ext
+        tool.has_detection = True
+        tool._set_active_tool = MagicMock()
+        tool._recover_from_swap_error(False, _build_gcmd())
+        tool._set_active_tool.assert_called_once_with(ext)
 
     def test_with_detection_and_nothing_detected_no_tool_is_active(self):
         tool = _make_native_toolchanger()

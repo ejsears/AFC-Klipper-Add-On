@@ -166,6 +166,15 @@ class AfcToolchanger(afcUnit):
         mounted = [tool for tool in self._unit_tools() if tool.detect_state == DETECT_PRESENT]
         self.detected_tool = mounted[0] if len(mounted) == 1 else None
 
+    def _set_active_tool(self, tool: Optional[AFCExtruder]) -> None:
+        """
+        Records the tool mounted on the toolhead. Every change of `active_tool` goes through
+        here so a backend can follow it, for example by moving a shared motor to the tool.
+
+        :param tool: Tool now mounted, None if no tool is mounted
+        """
+        self.active_tool = tool
+
     def _adopt_detected_tool(self) -> None:
         """
         Makes the detected tool the active one when no tool is active, so its offsets and fan
@@ -177,7 +186,7 @@ class AfcToolchanger(afcUnit):
             or self.active_tool is not None
             or tool is None):
             return
-        self.active_tool = tool
+        self._set_active_tool(tool)
         self.transform.tool = tool
         if tool.fan_name:
             self.fan_tool = tool
@@ -473,7 +482,7 @@ class AfcToolchanger(afcUnit):
             self.afc.run_script("SET_GCODE_OFFSET X=0.0 Y=0.0 Z=0.0", gcmd=gcmd)
             if old_tool is not None:
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
-            self.active_tool = new_tool
+            self._set_active_tool(new_tool)
             if lane is not None:
                 lane.activate_toolhead_extruder()
             self._transfer_fan(new_tool, gcmd)
@@ -502,7 +511,7 @@ class AfcToolchanger(afcUnit):
         :param state_saved: True if the gcode state was saved before the failure
         :param gcmd: command context the state restore is run through
         """
-        self.active_tool = self.detected_tool if self.has_detection else None
+        self._set_active_tool(self.detected_tool if self.has_detection else None)
         self.transform.tool = self.active_tool
         if state_saved:
             self.gcode_move.reset_last_position()
@@ -737,8 +746,27 @@ class AfcToolchanger(afcUnit):
         if not success:
             raise gcmd.error(error_string)
 
-def load_config_prefix(config: ConfigWrapper):
-    return AfcToolchanger(config)
+def load_config_prefix(config: ConfigWrapper) -> AfcToolchanger:
+    """
+    Builds the toolchanger unit class matching the `backend` option.
+
+    :param config: AFC_Toolchanger config section
+    :return AfcToolchanger: Toolchanger unit for the configured backend
+    """
+    backend = config.get("backend", "native").lower()
+    if backend == "native":
+        return AfcToolchanger(config)
+
+    if backend == "hotend_changer":
+        # Imported here since AFC_hotend_changer subclasses AfcToolchanger from this module
+        try: from extras.AFC_hotend_changer import AfcHotendChanger
+        except: raise error(ERROR_STR.format(import_lib="AFC_hotend_changer",
+                                             trace=traceback.format_exc()))
+        return AfcHotendChanger(config)
+
+    error_str = (f"[{config.get_name()}] invalid backend '{backend}', "
+                 "valid options: hotend_changer, native")
+    raise error(error_str)
 
 def load_config(config: ConfigWrapper):
     return load_config_prefix(config)
