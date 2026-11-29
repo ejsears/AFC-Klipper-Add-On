@@ -1224,12 +1224,64 @@ class TestHandleReady:
             "[AFC_Toolchanger my_tc] some tools have a detection_pin and some do not. "
             "Either every tool needs a detection_pin or none.")
 
-    def test_lanes_are_sorted_like_other_units(self):
+    def test_lanes_without_an_extruder_are_sorted_naturally_by_name(self):
         tool = _make_toolchanger()
         lane2, lane10, lane1 = MagicMock(), MagicMock(), MagicMock()
+        for lane in (lane2, lane10, lane1):
+            lane.extruder_obj = None
         tool.lanes = {"lane10": lane10, "lane2": lane2, "lane1": lane1}
         tool.handle_ready()
         assert list(tool.lanes) == ["lane1", "lane2", "lane10"]
+
+    def test_the_first_tool_stays_first_even_though_its_name_has_no_digits(self):
+        tool = _make_toolchanger()
+        tool.lanes = {name: _make_tool_lane(number) for name, number in
+                      (("extruder1", 1), ("extruder", 0), ("extruder2", 2))}
+        tool.handle_ready()
+        assert list(tool.lanes) == ["extruder", "extruder1", "extruder2"]
+
+
+def _make_tool_lane(number):
+    """Lane of a tool, as far as the ordering of lanes is concerned."""
+    lane = MagicMock()
+    lane.extruder_obj.tool_number = number
+    return lane
+
+
+class TestSortLanesByTool:
+    def _sorted(self, lanes):
+        tool = _make_toolchanger()
+        tool.lanes = dict(lanes)
+        tool._sort_lanes_by_tool()
+        return list(tool.lanes)
+
+    def test_tool_zero_comes_first_although_its_name_has_no_digits(self):
+        order = self._sorted([("extruder1", _make_tool_lane(1)), ("extruder", _make_tool_lane(0))])
+        assert order == ["extruder", "extruder1"]
+
+    def test_tool_ten_comes_after_tool_nine(self):
+        lanes = [("extruder10", _make_tool_lane(10)), ("extruder9", _make_tool_lane(9)),
+                 ("extruder", _make_tool_lane(0)), ("extruder2", _make_tool_lane(2))]
+        assert self._sorted(lanes) == ["extruder", "extruder2", "extruder9", "extruder10"]
+
+    def test_the_order_follows_the_tool_number_not_the_name(self):
+        lanes = [("a_tool", _make_tool_lane(2)), ("z_tool", _make_tool_lane(1))]
+        assert self._sorted(lanes) == ["z_tool", "a_tool"]
+
+    def test_a_lane_without_an_extruder_goes_after_every_tool(self):
+        lane = MagicMock()
+        lane.extruder_obj = None
+        lanes = [("extruder1", _make_tool_lane(1)), ("spare", lane),
+                 ("extruder", _make_tool_lane(0))]
+        assert self._sorted(lanes) == ["extruder", "extruder1", "spare"]
+
+    def test_lanes_with_the_same_tool_number_are_ordered_naturally_by_name(self):
+        lanes = [("lane10", _make_tool_lane(0)), ("lane2", _make_tool_lane(0)),
+                 ("lane1", _make_tool_lane(0))]
+        assert self._sorted(lanes) == ["lane1", "lane2", "lane10"]
+
+    def test_no_lanes_is_fine(self):
+        assert self._sorted([]) == []
 
 
 # ── _unit_tools / detection ──────────────────────────────────────────────────

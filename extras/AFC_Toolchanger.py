@@ -14,7 +14,7 @@ from __future__ import annotations
 import traceback
 from configparser import Error as error
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union, cast
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from extras.gcode_macro import PrinterGCodeMacro, TemplateWrapper
     from extras.gcode_move import GCodeMove
 
-try: from extras.AFC_utils import ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT
+try: from extras.AFC_utils import ERROR_STR, DETECT_UNAVAILABLE, DETECT_PRESENT, natural_sort_key
 except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".format(trace=traceback.format_exc()))
 
 try: from extras.AFC_unit import afcUnit
@@ -38,6 +38,9 @@ except: raise error(ERROR_STR.format(import_lib="AFC", trace=traceback.format_ex
 
 try: from extras.AFC_lane import AFCMoveWarning, SpeedMode, AssistActive
 except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.format_exc()))
+
+# Tool number used to order a lane without an extruder after every tool
+NO_TOOL_NUMBER = 9999
 
 
 class AFCToolGcodeTransform:
@@ -129,12 +132,27 @@ class AfcToolchanger(afcUnit):
                          "remove klipper-toolchanger sections from your config.")
             raise error(error_str)
 
+    def _sort_lanes_by_tool(self) -> None:
+        """
+        Orders the unit's lanes by tool number, so `extruder` comes first, then `extruder1`, and
+        `extruder10` after `extruder9`. The base unit sorts on the digits in the lane name, which
+        puts a name without digits, like `extruder`, last. A lane without an extruder goes last,
+        and lanes with the same tool number are ordered naturally by name.
+        """
+        def order(item: Tuple[str, AFCLane]) -> Tuple[int, List[Union[int, str]]]:
+            extruder = getattr(item[1], "extruder_obj", None)
+            number = extruder.tool_number if extruder is not None else NO_TOOL_NUMBER
+            return (number, natural_sort_key(item[0]))
+
+        self.lanes = dict(sorted(self.lanes.items(), key=order))
+
     def handle_ready(self) -> None:
         """
-        Finds the tool mounted at startup, and installs the offset transform when this unit has
-        tools AFC swaps natively.
+        Orders the lanes by tool number, finds the tool mounted at startup, and installs the
+        offset transform when this unit has tools AFC swaps natively.
         """
         super().handle_ready()
+        self._sort_lanes_by_tool()
         tools = self._unit_tools()
         with_pin = [tool for tool in tools if tool.detect_state != DETECT_UNAVAILABLE]
         if (with_pin
