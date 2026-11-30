@@ -30,6 +30,7 @@ class AfcAtc(AfcToolchanger):
     """
     Toolchanger unit where all tools share the motor of one extruder and one detection pin.
     """
+    backend_name = "atc"
 
     def __init__(self, config: ConfigWrapper) -> None:
         """

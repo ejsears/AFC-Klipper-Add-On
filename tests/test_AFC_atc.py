@@ -313,3 +313,31 @@ class TestAfcAtcSetActiveTool:
         unit._set_active_tool(exts[0])
         unit._set_active_tool(None)
         assert unit.detected_tool is None
+
+
+class TestAfcAtcInheritedChecks:
+    def test_the_backend_name_is_atc(self):
+        assert AfcAtc.backend_name == "atc"
+
+    def test_klipper_toolchanger_loaded_together_with_atc_raises(self):
+        unit = _make_atc()
+        unit.printer._objects["toolchanger"] = MagicMock()
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_connect()
+        assert str(exc.value) == (
+            "[toolchanger] from klipper-toolchanger is loaded together with "
+            "[AFC_Toolchanger my_tc] with backend: atc. This backend changes tools itself, "
+            "remove the klipper-toolchanger sections or set backend: ktc to keep using "
+            "klipper-toolchanger.")
+
+    def test_a_tool_with_a_klipper_toolchanger_tool_raises(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        ext = _make_native_tool(unit, "e1", "extruder1", 1)
+        ext.name = "extruder1"
+        ext.tool = "tool T1"
+        with pytest.raises(ConfigError) as exc:
+            unit.handle_ready()
+        assert str(exc.value) == (
+            "[AFC_extruder extruder1] has a klipper-toolchanger 'tool' but "
+            "[AFC_Toolchanger my_tc] does not use klipper-toolchanger. Remove the option, or "
+            "set backend: ktc to keep using klipper-toolchanger.")

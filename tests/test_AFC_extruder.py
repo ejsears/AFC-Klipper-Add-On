@@ -34,6 +34,8 @@ def _make_extruder_obj(name="extruder"):
     obj.afc = afc
     obj.logger = MockLogger()
     obj.park_detector_obj = None
+    obj.tool = None
+    obj.tool_obj = None
     return obj
 
 
@@ -294,6 +296,8 @@ def _make_afc_extruder(name="extruder"):
     ext.function = afc.function
     ext.park_detector = None
     ext.park_detector_obj = None
+    ext.tool = None
+    ext.tool_obj = None
     ext.tc_name = None
     ext.no_lanes = False
     ext.next_pickup = False
@@ -732,6 +736,27 @@ class TestAFCExtruderHandleConnect:
             ext2.handle_connect()
         assert "Duplicate toolhead extruder mapping" in str(exc.value)
 
+    def test_handle_connect_looks_up_the_klipper_toolchanger_tool(self):
+        ext = _make_afc_extruder("extruder")
+        ext.tool = "tool T0"
+        tool = MagicMock()
+        ext.printer._objects["tool T0"] = tool
+        ext.handle_connect()
+        assert ext.tool_obj is tool
+
+    def test_handle_connect_without_a_tool_leaves_tool_obj_alone(self):
+        ext = _make_afc_extruder("extruder")
+        ext.handle_connect()
+        assert ext.tool_obj is None
+
+    def test_handle_connect_raises_when_the_klipper_toolchanger_tool_is_missing(self):
+        ext = _make_afc_extruder("extruder")
+        ext.tool = "tool T9"
+        with pytest.raises(KlipperError) as exc:
+            ext.handle_connect()
+        assert str(exc.value) == "[tool T9] not found in config file for AFC_extruder extruder"
+        assert ext.tool_obj is None
+
 
 # ── handle_moonraker_connect ───────────────────────────────────────────────────
 
@@ -1165,9 +1190,10 @@ def _make_real_extruder(name="extruder"):
 
 # ── toolchanger tool state ────────────────────────────────────────────────────
 
-def _make_tc_unit_obj(active_tool=None):
+def _make_tc_unit_obj(active_tool=None, native_swap=True):
     unit = MagicMock()
     unit.active_tool = active_tool
+    unit.native_swap = native_swap
     return unit
 
 
@@ -1186,25 +1212,31 @@ class TestToolNumber:
 
 
 class TestUsesNativeSwap:
-    def test_true_with_toolchanger_unit_and_no_custom_swap(self):
+    def test_true_with_a_native_unit_and_no_custom_swap(self):
         ext = _make_real_extruder()
-        ext.tc_unit_name = "Tools"
+        ext.tc_unit_obj = _make_tc_unit_obj(native_swap=True)
         assert ext.uses_native_swap() is True
 
-    def test_false_without_toolchanger_unit(self):
+    def test_false_with_a_klipper_toolchanger_unit(self):
         ext = _make_real_extruder()
-        ext.tc_unit_name = None
+        ext.tc_unit_obj = _make_tc_unit_obj(native_swap=False)
+        assert ext.uses_native_swap() is False
+
+    def test_false_until_the_unit_is_known(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "Tools"
+        ext.tc_unit_obj = None
         assert ext.uses_native_swap() is False
 
     def test_false_with_custom_swap(self):
         ext = _make_real_extruder()
-        ext.tc_unit_name = "Tools"
+        ext.tc_unit_obj = _make_tc_unit_obj(native_swap=True)
         ext.custom_tool_swap = "PICK_EXTRUDER"
         assert ext.uses_native_swap() is False
 
     def test_false_with_custom_swap_and_no_unit(self):
         ext = _make_real_extruder()
-        ext.tc_unit_name = None
+        ext.tc_unit_obj = None
         ext.custom_tool_swap = "PICK_EXTRUDER"
         assert ext.uses_native_swap() is False
 
@@ -1228,6 +1260,11 @@ class TestIsActiveTool:
     def test_false_without_toolchanger_unit(self):
         ext = _make_real_extruder()
         ext.tc_unit_obj = None
+        assert ext._is_active_tool() is False
+
+    def test_false_with_a_klipper_toolchanger_unit_that_tracks_no_active_tool(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_obj = types.SimpleNamespace(native_swap=False)
         assert ext._is_active_tool() is False
 
 
@@ -1255,6 +1292,12 @@ class TestHandleDetect:
         ext.tc_unit_obj = None
         ext._handle_detect(12.5, True)
         assert ext.detect_state == DETECT_ABSENT
+
+    def test_a_klipper_toolchanger_unit_is_not_notified(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_obj = types.SimpleNamespace(native_swap=False)
+        ext._handle_detect(12.5, False)
+        assert ext.detect_state == DETECT_PRESENT
 
 
 class TestGetToolStatus:
@@ -1375,6 +1418,181 @@ class TestOnShuttle_WithDetectionPin:
         ext = self._ext(DETECT_ABSENT, active=False)
         ext.park_detector_obj = MagicMock()
         ext.park_detector_obj.get_park_detector_status.return_value = {"state": "ACTIVATE"}
+        assert ext.on_shuttle() is False
+
+
+# ── klipper-toolchanger tools (backend: ktc), restored from before native toolchanging ──
+# Sentinel value that mirrors the real DETECT_PRESENT constant
+_DETECT_PRESENT = "mounted"
+_DETECT_ABSENT  = "absent"
+_DETECT_UNAVAILABLE = "unavailable"
+
+_DETECT_PRESENT_OLD = 1
+_DETECT_ABSENT_OLD  = 0
+_DETECT_UNAVAILABLE_OLD = -1
+
+def _make_toolchanger_module():
+    """Return a minimal fake extras.toolchanger module."""
+    mod = types.ModuleType("extras.toolchanger")
+    mod.DETECT_PRESENT = _DETECT_PRESENT
+    mod.DETECT_ABSENT = _DETECT_ABSENT
+    mod.DETECT_UNAVAILABLE = _DETECT_UNAVAILABLE
+    return mod
+
+def _make_toolchanger_module_old():
+    """Return a minimal fake extras.toolchanger module."""
+    mod = types.ModuleType("extras.toolchanger")
+    mod.DETECT_PRESENT = _DETECT_PRESENT_OLD
+    mod.DETECT_ABSENT = _DETECT_ABSENT_OLD
+    mod.DETECT_UNAVAILABLE = _DETECT_UNAVAILABLE_OLD
+    return mod
+
+
+def _tool_with_detect_state(detect_state_value, is_selected=False):
+    """Mock tool object that has detect_state."""
+    tool = MagicMock()
+    tool.detect_state = detect_state_value
+    selected = tool if is_selected else MagicMock()
+    tool.main_toolchanger.get_selected_tool.return_value = selected
+    return tool
+
+
+def _tool_without_detect_state():
+    """Mock tool object that does NOT have detect_state (spec=[] prevents any attr)."""
+    return MagicMock(spec=[])
+
+
+# ── klipper-toolchanger tool with detect_state (backend: ktc) ────────────────
+
+class TestOnShuttle_WithDetectState:
+    """tool_obj carries detect_state; result depends on sensor or tool selection."""
+
+    @pytest.fixture(autouse=True)
+    def patch_toolchanger_module(self):
+        """Inject a fake extras.toolchanger so the in-method import resolves."""
+        fake_mod = _make_toolchanger_module()
+        with patch.dict(sys.modules, {"extras.toolchanger": fake_mod}):
+            yield
+
+    def test_returns_true_when_detect_state_is_present(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state("mounted", is_selected=False)
+        assert ext.on_shuttle() is True
+
+    def test_returns_true_when_tool_is_selected_but_not_present(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state("absent", is_selected=True)
+        assert ext.on_shuttle() is True
+
+    def test_returns_true_when_both_present_and_selected(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state("mounted", is_selected=True)
+        assert ext.on_shuttle() is True
+
+    def test_returns_false_when_not_present_and_not_selected(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state("absent", is_selected=False)
+        assert ext.on_shuttle() is False
+    
+    def test_returns_false_when_not_present_and_not_selected_unavailable(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state("unavailable", is_selected=False)
+        assert ext.on_shuttle() is False
+
+    def test_get_selected_tool_called_once_per_invocation(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state("absent", is_selected=False)
+        ext.on_shuttle()
+        ext.tool_obj.main_toolchanger.get_selected_tool.assert_called_once()
+
+class TestOnShuttle_WithDetectStateOld:
+    """tool_obj carries detect_state; result depends on sensor or tool selection."""
+
+    @pytest.fixture(autouse=True)
+    def patch_toolchanger_module(self):
+        """Inject a fake extras.toolchanger so the in-method import resolves."""
+        fake_mod = _make_toolchanger_module_old()
+        with patch.dict(sys.modules, {"extras.toolchanger": fake_mod}):
+            yield
+
+    def test_returns_true_when_detect_state_is_present(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state(1, is_selected=False)
+        assert ext.on_shuttle() is True
+
+    def test_returns_true_when_tool_is_selected_but_not_present(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state(0, is_selected=True)
+        assert ext.on_shuttle() is True
+
+    def test_returns_true_when_both_present_and_selected(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state(1, is_selected=True)
+        assert ext.on_shuttle() is True
+
+    def test_returns_false_when_not_present_and_not_selected(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state(0, is_selected=False)
+        assert ext.on_shuttle() is False
+    
+    def test_returns_false_when_not_present_and_not_selected_unavailable(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state(-1, is_selected=False)
+        assert ext.on_shuttle() is False
+
+    def test_get_selected_tool_called_once_per_invocation(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_with_detect_state(0, is_selected=False)
+        ext.on_shuttle()
+        ext.tool_obj.main_toolchanger.get_selected_tool.assert_called_once()
+
+
+# ── klipper-toolchanger tool without detect_state ────────────────────────────
+
+class TestOnShuttle_WithoutDetectState:
+    """tool_obj present but no detect_state attr → returns False."""
+
+    def test_returns_false_when_no_detect_state(self):
+        ext = _make_real_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = _tool_without_detect_state()
+        assert ext.on_shuttle() is False
+
+    def test_returns_false_with_no_tc_unit_name(self):
+        """tool_obj set but tc_unit_name=None still reaches detect_state check."""
+        ext = _make_real_extruder()
+        ext.tc_unit_name = None
+        ext.tool_obj = _tool_without_detect_state()
+        assert ext.on_shuttle() is False
+
+
+class TestOnShuttle_WithoutDetectStateAndAParkDetector:
+    """tool_obj lacks detect_state but there is a park detector: the park detector decides."""
+
+    def test_an_active_park_detector_means_on_the_shuttle(self):
+        ext = _make_real_extruder()
+        ext.tool_obj = _tool_without_detect_state()
+        ext.park_detector_obj = MagicMock()
+        ext.park_detector_obj.get_park_detector_status.return_value = {"state": "ACTIVATE"}
+        assert ext.on_shuttle() is True
+
+    def test_an_inactive_park_detector_means_not_on_the_shuttle(self):
+        ext = _make_real_extruder()
+        ext.tool_obj = _tool_without_detect_state()
+        ext.park_detector_obj = MagicMock()
+        ext.park_detector_obj.get_park_detector_status.return_value = {"state": "RELEASED"}
         assert ext.on_shuttle() is False
 
 
@@ -1791,6 +2009,7 @@ class TestPrepOnShuttleCheck:
     def test_native_tool_on_shuttle_is_loaded(self):
         ext = _make_real_extruder()
         ext.tc_unit_name = "Tools"
+        ext.tc_unit_obj = _make_tc_unit_obj()
         ext.detect_state = DETECT_PRESENT
         lane = MagicMock()
         gcmd = MagicMock()
@@ -1799,6 +2018,64 @@ class TestPrepOnShuttleCheck:
         lane.unit_obj.lane_tool_loaded.assert_called_once_with(lane, gcmd=gcmd)
         lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane, gcmd=gcmd)
         assert msg == "<span class=primary--text> in ToolHead and toolhead on shuttle</span>"
+
+
+class TestPrepOnShuttleCheckKtc:
+    """Tools of a klipper-toolchanger unit, restored from before native toolchanging."""
+
+    @pytest.fixture(autouse=True)
+    def patch_toolchanger_module(self):
+        """Inject a fake extras.toolchanger so the in-method import resolves."""
+        fake_mod = _make_toolchanger_module()
+        with patch.dict(sys.modules, {"extras.toolchanger": fake_mod}):
+            yield
+
+    def test_a_tool_that_is_not_mounted_is_idle(self):
+        ext = _make_afc_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = MagicMock()
+        lane = MagicMock()
+        gcmd = MagicMock()
+        ext.prep_on_shuttle_check(lane, gcmd=gcmd)
+
+        lane.unit_obj.lane_tool_loaded.assert_not_called()
+        lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane, gcmd=gcmd)
+
+    def test_a_tool_without_a_toolchanger_unit_is_only_in_the_toolhead(self):
+        ext = _make_afc_extruder()
+        ext.tc_unit_name = None
+        ext.tool_obj = MagicMock()
+        ext.tool_obj.detect_state = "mounted"
+        lane = MagicMock()
+        msg = ext.prep_on_shuttle_check(lane, gcmd=MagicMock())
+
+        lane.unit_obj.lane_tool_loaded.assert_not_called()
+        lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
+        assert msg == "<span class=primary--text> in ToolHead</span>"
+
+    def test_a_toolchanger_unit_without_a_tool_is_only_in_the_toolhead(self):
+        ext = _make_afc_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = None
+        lane = MagicMock()
+        msg = ext.prep_on_shuttle_check(lane, gcmd=MagicMock())
+
+        lane.unit_obj.lane_tool_loaded.assert_not_called()
+        lane.unit_obj.lane_tool_loaded_idle.assert_not_called()
+        assert msg == "<span class=primary--text> in ToolHead</span>"
+
+    def test_a_mounted_tool_is_loaded(self):
+        ext = _make_afc_extruder()
+        ext.tc_unit_name = "unit_0"
+        ext.tool_obj = MagicMock()
+        ext.tool_obj.detect_state = "mounted"
+        lane = MagicMock()
+        gcmd = MagicMock()
+        msg = ext.prep_on_shuttle_check(lane, gcmd=gcmd)
+
+        lane.unit_obj.lane_tool_loaded.assert_called_once_with(lane, gcmd=gcmd)
+        lane.unit_obj.lane_tool_loaded_idle.assert_called_once_with(lane, gcmd=gcmd)
+        assert "<span class=primary--text> in ToolHead and toolhead on shuttle</span>" in msg
 
 
 class TestClearStaleSensorState:
@@ -2319,17 +2596,16 @@ def _template_defaults(ext):
     return {c.args[1]: c.args[2] for c in gcode_macro.load_template.call_args_list}
 
 
-class TestToolOptionRemoved:
-    def test_tool_option_raises_migration_error(self):
-        with pytest.raises(KlipperError) as exc_info:
-            _make_afc_extruder_as_standalone("extruder", extruder_values={"tool": "tool T0"})
-        assert str(exc_info.value) == (
-            "[AFC_extruder extruder] option 'tool' is no longer supported since AFC replaced "
-            "klipper-toolchanger. Move per-tool options (offsets, detection_pin, fan, "
-            "params_*) into this section.")
+class TestToolOption:
+    def test_tool_option_is_read_for_klipper_toolchanger(self):
+        ext = _make_afc_extruder_as_standalone("extruder", extruder_values={"tool": "tool T0"})
+        assert ext.tool == "tool T0"
+        assert ext.tool_obj is None
 
-    def test_no_tool_option_is_fine(self):
-        assert _make_afc_extruder_as_standalone("extruder") is not None
+    def test_no_tool_option_means_no_klipper_toolchanger_tool(self):
+        ext = _make_afc_extruder_as_standalone("extruder")
+        assert ext.tool is None
+        assert ext.tool_obj is None
 
 
 class TestLoadToolConfigOffsets:
@@ -2561,8 +2837,3 @@ class TestToolFan:
                                                               "AFC_extruder extruder1")
 
 
-class TestHandleConnectNoToolLookup:
-    def test_no_tool_object_attributes_exist(self):
-        ext = _make_tool_config_extruder()
-        assert not hasattr(ext, "tool_obj")
-        assert not hasattr(ext, "tool")

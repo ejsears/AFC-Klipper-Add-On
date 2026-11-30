@@ -246,16 +246,17 @@ class TestAfcToolchangerInit:
 # ── load_config_prefix / load_config ────────────────────────────────────────
 
 class TestLoadConfigPrefix:
-    def test_returns_afc_toolchanger_instance(self):
+    def test_default_backend_is_klipper_toolchanger(self):
         from extras.AFC_Toolchanger import load_config_prefix
-        config = _make_config_for_init()
-        instance = load_config_prefix(config)
-        assert isinstance(instance, AfcToolchanger)
-
-    def test_default_backend_is_the_base_class(self):
-        from extras.AFC_Toolchanger import load_config_prefix
+        from extras.AFC_ktc import AfcKtc
         instance = load_config_prefix(_make_config_for_init())
-        assert type(instance) is AfcToolchanger
+        assert type(instance) is AfcKtc
+
+    def test_ktc_backend_regardless_of_case(self):
+        from extras.AFC_Toolchanger import load_config_prefix
+        from extras.AFC_ktc import AfcKtc
+        instance = load_config_prefix(_make_config_for_init(values={"backend": "KTC"}))
+        assert type(instance) is AfcKtc
 
     def test_native_backend_is_the_base_class_regardless_of_case(self):
         from extras.AFC_Toolchanger import load_config_prefix
@@ -265,8 +266,7 @@ class TestLoadConfigPrefix:
     def test_atc_backend_regardless_of_case(self):
         from extras.AFC_Toolchanger import load_config_prefix
         from extras.AFC_atc import AfcAtc
-        config = _make_config_for_init(values={"backend": "Atc"})
-        instance = load_config_prefix(config)
+        instance = load_config_prefix(_make_config_for_init(values={"backend": "Atc"}))
         assert type(instance) is AfcAtc
 
     def test_invalid_backend_raises_listing_valid_options(self):
@@ -276,25 +276,36 @@ class TestLoadConfigPrefix:
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
         assert str(exc.value) == ("[AFC_Toolchanger my_tc] invalid backend 'bogus', "
-                                  "valid options: atc, native")
+                                  "valid options: atc, ktc, native")
 
-    def test_atc_import_failure_names_the_module(self, monkeypatch):
+    @pytest.mark.parametrize("backend,module", [("atc", "AFC_atc"), ("ktc", "AFC_ktc")])
+    def test_import_failure_names_the_module(self, monkeypatch, backend, module):
         from configparser import Error as ConfigError
         from extras.AFC_Toolchanger import load_config_prefix
-        monkeypatch.setitem(sys.modules, "extras.AFC_atc", None)
-        config = _make_config_for_init(values={"backend": "atc"})
+        monkeypatch.setitem(sys.modules, f"extras.{module}", None)
+        config = _make_config_for_init(values={"backend": backend})
         with pytest.raises(ConfigError) as exc:
             load_config_prefix(config)
-        assert str(exc.value).startswith("Error trying to import AFC_atc, "
+        assert str(exc.value).startswith(f"Error trying to import {module}, "
                                          "please rerun install-afc.sh")
 
 
 class TestLoadConfig:
-    def test_returns_afc_toolchanger_instance(self):
+    def test_returns_a_klipper_toolchanger_unit_by_default(self):
         from extras.AFC_Toolchanger import load_config
-        config = _make_config_for_init()
-        instance = load_config(config)
-        assert isinstance(instance, AfcToolchanger)
+        from extras.AFC_ktc import AfcKtc
+        instance = load_config(_make_config_for_init())
+        assert type(instance) is AfcKtc
+
+    def test_follows_the_backend_option(self):
+        from extras.AFC_Toolchanger import load_config
+        instance = load_config(_make_config_for_init(values={"backend": "native"}))
+        assert type(instance) is AfcToolchanger
+
+
+class TestAfcToolchangerNativeSwap:
+    def test_afc_changes_tools_itself(self):
+        assert AfcToolchanger.native_swap is True
 
 
 class TestcmdAFCSelectTool:
@@ -996,6 +1007,7 @@ def _make_native_tool(toolchanger, name="e0", th_name="extruder", number=0,
     ext.custom_tool_swap = None
     ext.uses_native_swap.return_value = True
     ext.tc_unit_obj = toolchanger
+    ext.tool = None
     ext.get_tool_status.return_value = {"name": name, "tool_number": number}
     for template_name in TEMPLATE_NAMES:
         template = MagicMock()
@@ -1136,8 +1148,9 @@ class TestHandleConnect:
             tool.handle_connect()
         assert str(exc_info.value) == (
             "[toolchanger] from klipper-toolchanger is loaded together with "
-            "[AFC_Toolchanger my_tc]. AFC now does toolchanging natively, "
-            "remove klipper-toolchanger sections from your config.")
+            "[AFC_Toolchanger my_tc] with backend: native. This backend changes tools "
+            "itself, remove the klipper-toolchanger sections or set backend: ktc to keep using "
+            "klipper-toolchanger.")
 
     def test_no_error_without_klipper_toolchanger(self):
         tool = _make_toolchanger()
@@ -1224,6 +1237,19 @@ class TestHandleReady:
             "[AFC_Toolchanger my_tc] some tools have a detection_pin and some do not. "
             "Either every tool needs a detection_pin or none.")
 
+    def test_a_tool_with_a_klipper_toolchanger_tool_raises(self):
+        tool = _make_toolchanger()
+        ext = _make_native_tool(tool, "e1", "extruder1", 1)
+        ext.name = "extruder1"
+        ext.tool = "tool T1"
+        with pytest.raises(configparser.Error) as exc_info:
+            tool.handle_ready()
+        assert str(exc_info.value) == (
+            "[AFC_extruder extruder1] has a klipper-toolchanger 'tool' but "
+            "[AFC_Toolchanger my_tc] does not use klipper-toolchanger. Remove the option, or "
+            "set backend: ktc to keep using klipper-toolchanger.")
+        assert tool.active_tool is None
+
     def test_lanes_without_an_extruder_are_sorted_naturally_by_name(self):
         tool = _make_toolchanger()
         lane2, lane10, lane1 = MagicMock(), MagicMock(), MagicMock()
@@ -1250,10 +1276,16 @@ def _make_tool_lane(number):
 
 class TestSortLanesByTool:
     def _sorted(self, lanes):
-        tool = _make_toolchanger()
-        tool.lanes = dict(lanes)
-        tool._sort_lanes_by_tool()
-        return list(tool.lanes)
+        from extras.AFC_Toolchanger import sort_lanes_by_tool
+        return list(sort_lanes_by_tool(dict(lanes)))
+
+    def test_it_returns_a_new_dict_and_leaves_the_input_alone(self):
+        from extras.AFC_Toolchanger import sort_lanes_by_tool
+        lanes = {"extruder1": _make_tool_lane(1), "extruder": _make_tool_lane(0)}
+        result = sort_lanes_by_tool(lanes)
+        assert list(lanes) == ["extruder1", "extruder"]
+        assert list(result) == ["extruder", "extruder1"]
+        assert result["extruder"] is lanes["extruder"]
 
     def test_tool_zero_comes_first_although_its_name_has_no_digits(self):
         order = self._sorted([("extruder1", _make_tool_lane(1)), ("extruder", _make_tool_lane(0))])
@@ -1282,6 +1314,14 @@ class TestSortLanesByTool:
 
     def test_no_lanes_is_fine(self):
         assert self._sorted([]) == []
+
+
+class TestSortLanesByToolMethod:
+    def test_the_unit_keeps_its_lanes_in_tool_order(self):
+        tool = _make_toolchanger()
+        tool.lanes = {"extruder1": _make_tool_lane(1), "extruder": _make_tool_lane(0)}
+        tool._sort_lanes_by_tool()
+        assert list(tool.lanes) == ["extruder", "extruder1"]
 
 
 # ── _unit_tools / detection ──────────────────────────────────────────────────

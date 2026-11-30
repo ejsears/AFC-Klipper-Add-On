@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from extras.heaters import Heater
     from extras.AFC import afc
     from extras.AFC_Toolchanger import AfcToolchanger
+    from extras.AFC_ktc import AfcKtc
     from extras.AFC_functions import afcFunction
     from extras.AFC_utils import AFC_moonraker
     from extras.AFC_lane import AFCLane
@@ -292,13 +293,11 @@ class AFCExtruder:
                 raise error(f"{self.fullname} have overlapping led index(s) {list(led_index_intersection)}. Please fix and restart.")
 
         self.tc_unit_name: Optional[str] = config.get("toolchanger_unit", None)
-        self.tc_unit_obj: Optional[AfcToolchanger|None] = None
+        self.tc_unit_obj: Optional[Union[AfcToolchanger, AfcKtc]] = None
         self.tc_lane: Optional[AFCLane|None]            = None
-        if config.get('tool', None) is not None:
-            error_str = (f"[{self.fullname}] option 'tool' is no longer supported since AFC "
-                         "replaced klipper-toolchanger. Move per-tool options (offsets, "
-                         "detection_pin, fan, params_*) into this section.")
-            raise error(error_str)
+        # klipper-toolchanger tool of this extruder, only used with `backend: ktc`
+        self.tool: Optional[str]        = config.get('tool', None)
+        self.tool_obj: Any              = None
         self.map: list                  = config.getlist('map', [])
         self.no_lanes                   = False
         self.custom_tool_swap: Optional[str] = config.get("custom_tool_swap", None)
@@ -537,12 +536,14 @@ class AFCExtruder:
 
     def uses_native_swap(self) -> bool:
         """
-        True when this extruder is part of a toolchanger that AFC swaps natively, meaning no
-        `custom_tool_swap` macro is configured.
+        True when this extruder is part of a toolchanger that changes tools itself, meaning the
+        unit does not use klipper-toolchanger and no `custom_tool_swap` macro is configured.
+        False until the toolchanger unit is known.
 
         :return bool: True for native toolchanger tools
         """
-        return (self.tc_unit_name is not None
+        return (self.tc_unit_obj is not None
+                and self.tc_unit_obj.native_swap
                 and self.custom_tool_swap is None)
 
     def _is_active_tool(self) -> bool:
@@ -552,7 +553,7 @@ class AFCExtruder:
         :return bool: True if this tool is the toolchanger's active tool
         """
         return (self.tc_unit_obj is not None
-                and self.tc_unit_obj.active_tool is self)
+                and getattr(self.tc_unit_obj, "active_tool", None) is self)
 
     def _handle_detect(self, eventtime: float, is_triggered: bool) -> None:
         """
@@ -563,8 +564,10 @@ class AFCExtruder:
         :param is_triggered: True when the pin is triggered
         """
         self.detect_state = DETECT_ABSENT if is_triggered else DETECT_PRESENT
-        if self.tc_unit_obj is not None:
-            self.tc_unit_obj.note_detect_change(eventtime)
+        # A klipper-toolchanger unit does not follow detection pins
+        note_detect_change = getattr(self.tc_unit_obj, "note_detect_change", None)
+        if note_detect_change is not None:
+            note_detect_change(eventtime)
 
     def get_tool_status(self) -> Dict[str, Any]:
         """
@@ -679,6 +682,12 @@ class AFCExtruder:
         if not self.toolhead_extruder:
             error_str = self.common_error.format(self.th_extruder_name, self.fullname)
             raise error(error_str)
+
+        if self.tool:
+            self.tool_obj = self.printer.lookup_object(self.tool, None)
+            if not self.tool_obj:
+                error_str = self.common_error.format(self.tool, self.fullname)
+                raise error(error_str)
 
         if self.fan_name:
             fan_str = f"fan_generic {self.fan_name}"
@@ -1248,6 +1257,15 @@ class AFCExtruder:
         :return bool: True if the toolhead is mounted. Always returns True for single toolhead
                       printers and for toolchangers with custom swap macros and no detection.
         """
+        if self.tool_obj is not None:
+            if hasattr(self.tool_obj, "detect_state"):
+                from extras.toolchanger import DETECT_PRESENT as KTC_DETECT_PRESENT
+                return bool(
+                    self.tool_obj.detect_state == KTC_DETECT_PRESENT
+                    or self.tool_obj.main_toolchanger.get_selected_tool() == self.tool_obj
+                )
+            if self.park_detector_obj is None:
+                return False
         if self.detect_state != DETECT_UNAVAILABLE:
             return (self.detect_state == DETECT_PRESENT
                     or self._is_active_tool())
@@ -1274,7 +1292,9 @@ class AFCExtruder:
         """
         msg = ""
         on_shuttle = ""
-        if self.uses_native_swap():
+        if (self.uses_native_swap()
+            or (self.tool_obj
+                and self.tc_unit_name)):
             lane.unit_obj.lane_tool_loaded_idle(lane, gcmd=gcmd)
             if self.on_shuttle():
                 on_shuttle = " and toolhead on shuttle"

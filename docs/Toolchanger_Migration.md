@@ -1,15 +1,31 @@
+# Toolchanger backends
+
+`[AFC_Toolchanger]` has a `backend` option that selects what changes the tools:
+
+| `backend` | Changes tools | Needs klipper-toolchanger (KTC) |
+| --- | --- | --- |
+| `ktc` (default) | KTC's `SELECT_TOOL`/`UNSELECT_TOOL`, or the `custom_tool_swap`/`custom_unselect` macros of an `[AFC_extruder]` | yes |
+| `native` | AFC, with the `pickup_gcode` and `dropoff_gcode` of the tools | no |
+| `atc` | AFC like `native`, for tools that share one motor and one detection pin, see [ATC](#atc) | no |
+
+Existing configs need no changes. Without a `backend` line AFC works with KTC exactly as before,
+including the `tool` option of `[AFC_extruder]`.
+
 # Moving from klipper-toolchanger (KTC) to native AFC toolchanging
 
-AFC now docks and picks up tools itself. `[toolchanger]`, `[tool]`, `[rounded_path]` and the other
-klipper-toolchanger sections must be removed. AFC refuses to start with `[toolchanger]` loaded,
-and a leftover `[rounded_path]` fails to load because both register `ROUNDED_G0`. Re-run
-`install-afc.sh` after updating so the new `AFC_rounded_path.py` is linked into Klipper.
+Set `backend: native` on `[AFC_Toolchanger]` to let AFC dock and pick up tools itself.
+`[toolchanger]`, `[tool]`, `[rounded_path]` and the other klipper-toolchanger sections must then
+be removed. AFC refuses to start with `[toolchanger]` loaded, and a leftover `[rounded_path]`
+fails to load because both register `ROUNDED_G0`. A tool with a `tool` option is also refused,
+the option only works with `backend: ktc`. Re-run `install-afc.sh` after updating so the new
+`AFC_rounded_path.py` is linked into Klipper.
 
 Per-tool settings now live in `[AFC_extruder]`. Anything that was a default in `[toolchanger]` goes
 in `[AFC_Toolchanger <name>]` and each extruder can override it.
 
 ```ini
 [AFC_Toolchanger Tools]
+backend: native
 params_safe_y: 120              # default for every tool
 pickup_gcode:                   # default for every tool, see the templates section below
     ...
@@ -79,3 +95,21 @@ Mount nothing before starting, or give every tool a `detection_pin`. All tools i
 With detection pins the mounted tool is found a moment after startup, when the pins first report.
 It is only picked up as the active tool if no tool is active, so a bouncing pin during a print
 cannot change the gcode offsets.
+
+## ATC
+
+`backend: atc` is for a toolhead where every tool has its own heater and sensor but one motor
+pushes the filament for all of them, like a hotend changer. It needs no KTC and takes the same
+`[AFC_extruder]` options as `native`, plus these on `[AFC_Toolchanger]`:
+
+- `extruder_motor`: the Klipper extruder section that owns the motor, `extruder` by default.
+  Whenever the mounted tool changes, AFC moves the motor onto that tool's extruder.
+- `detection_pin`: one pin for every tool that sees whether a tool is mounted. A triggered pin
+  means no tool is mounted. AFC can verify that a tool is on the toolhead but not which one, so
+  `AFC_VERIFY_TOOL_DETECTED` only checks presence. Tools must not set their own `detection_pin`.
+
+Each tool is an `[AFC_extruder]` named after its Klipper extruder: `extruder`, `extruder1` and so
+on. The first `[extruder]` has the motor pins. The others need a heater and a sensor but no
+`step_pin`, `dir_pin` or `rotation_distance`, so Klipper gives them no stepper.
+
+The installer has an ATC unit type that writes this config for the number of tools you choose.

@@ -16,25 +16,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [11-27-2026]
 ### Added
 - Installer now support EMU-C boards.
-- AFC now does toolchanging natively and no longer needs klipper-toolchanger (KTC). Per-tool
-  `detection_pin`, `fan`, `gcode_x/y/z_offset`, `params_*` and `pickup_gcode`/`dropoff_gcode`/
+- Toolchanger backends. `[AFC_Toolchanger]` has a `backend` option: `ktc` (the default, works with
+  klipper-toolchanger exactly as before), `native` and `atc`. With `backend: native` AFC does
+  toolchanging itself and no longer needs klipper-toolchanger (KTC). Per-tool `detection_pin`, `fan`,
+  `gcode_x/y/z_offset`, `params_*` and `pickup_gcode`/`dropoff_gcode`/
   `before_change_gcode`/`after_change_gcode` are set on `[AFC_extruder]`, with defaults on
   `[AFC_Toolchanger]`. Includes `ROUNDED_G0`, `M106`/`M107` tool fan switching and
   `AFC_VERIFY_TOOL_DETECTED`. See `docs/Toolchanger_Migration.md`. Re-run `install-afc.sh` after
-  updating so the new `AFC_rounded_path.py` is linked into Klipper.
+  updating so the new `AFC_rounded_path.py` and `AFC_ktc.py` are linked into Klipper.
+- `backend: atc` for toolheads where every tool has its own heater but one motor and one detection
+  pin are shared. The installer has an ATC unit type with a tool count.
 
 ### Updated
 - `AFC_ACE_FEED_ASSIST` macro now does not require `ENABLE` and instead return the status of if the assist is active or not.
-- `tool_swap` reports failures and stops the toolchange instead of continuing, when a dock or
-  pickup fails.
-- `AFC_Poop` finds the active tool's fan through AFC instead of KTC.
-
-### Removed
-- The `tool` option of `[AFC_extruder]`. Loading `[toolchanger]` from KTC together with
-  `[AFC_Toolchanger]` is now a config error. U1 `custom_tool_swap`/`custom_unselect` are unchanged.
+- With `backend: native`, `tool_swap` reports failures and stops the toolchange instead of continuing,
+  when a dock or pickup fails.
+- `AFC_Poop` finds the active tool's fan through AFC when KTC is not loaded.
 
 ### Fixed
 - When `UNSET_LANE_LOADED` is ran, ACE assist is now properly turned off.
+- The lanes of a toolchanger are ordered by tool number, so the first tool, `extruder`, gets T0 and
+  not the last T number. Existing setups keep the mapping they have saved until `AFC_RESET_MAPPING`.
 
 ## [11-26-2026]
 ### Added

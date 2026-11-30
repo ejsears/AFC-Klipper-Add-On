@@ -43,6 +43,24 @@ except: raise error(ERROR_STR.format(import_lib="AFC_lane", trace=traceback.form
 NO_TOOL_NUMBER = 9999
 
 
+def sort_lanes_by_tool(lanes: Dict[str, AFCLane]) -> Dict[str, AFCLane]:
+    """
+    Orders a toolchanger's lanes by tool number, so `extruder` comes first, then `extruder1`, and
+    `extruder10` after `extruder9`. The base unit sorts on the digits in the lane name, which
+    puts a name without digits, like `extruder`, last. A lane without an extruder goes last,
+    and lanes with the same tool number are ordered naturally by name.
+
+    :param lanes: The unit's lanes, by lane name
+    :return Dict[str, AFCLane]: The same lanes in tool number order
+    """
+    def order(item: Tuple[str, AFCLane]) -> Tuple[int, List[Union[int, str]]]:
+        extruder = getattr(item[1], "extruder_obj", None)
+        number = extruder.tool_number if extruder is not None else NO_TOOL_NUMBER
+        return (number, natural_sort_key(item[0]))
+
+    return dict(sorted(lanes.items(), key=order))
+
+
 class AFCToolGcodeTransform:
     """
     Gcode move transform that adds the active tool's gcode offsets to every move.
@@ -84,6 +102,11 @@ class AFCToolGcodeTransform:
 
 
 class AfcToolchanger(afcUnit):
+    # AFC changes tools itself, with the pickup and dropoff gcode of the tools
+    native_swap = True
+    # Value of the backend option that selects this class
+    backend_name = "native"
+
     def __init__(self, config: ConfigWrapper) -> None:
         super().__init__(config)
         self.type = config.get("type", "Toolchanger")
@@ -128,23 +151,16 @@ class AfcToolchanger(afcUnit):
         super().handle_connect()
         if self.printer.lookup_object("toolchanger", None) is not None:
             error_str = ("[toolchanger] from klipper-toolchanger is loaded together with "
-                         f"[AFC_Toolchanger {self.name}]. AFC now does toolchanging natively, "
-                         "remove klipper-toolchanger sections from your config.")
+                         f"[AFC_Toolchanger {self.name}] with backend: {self.backend_name}. This "
+                         "backend changes tools itself, remove the klipper-toolchanger sections "
+                         "or set backend: ktc to keep using klipper-toolchanger.")
             raise error(error_str)
 
     def _sort_lanes_by_tool(self) -> None:
         """
-        Orders the unit's lanes by tool number, so `extruder` comes first, then `extruder1`, and
-        `extruder10` after `extruder9`. The base unit sorts on the digits in the lane name, which
-        puts a name without digits, like `extruder`, last. A lane without an extruder goes last,
-        and lanes with the same tool number are ordered naturally by name.
+        Orders the unit's lanes by tool number, see `sort_lanes_by_tool`.
         """
-        def order(item: Tuple[str, AFCLane]) -> Tuple[int, List[Union[int, str]]]:
-            extruder = getattr(item[1], "extruder_obj", None)
-            number = extruder.tool_number if extruder is not None else NO_TOOL_NUMBER
-            return (number, natural_sort_key(item[0]))
-
-        self.lanes = dict(sorted(self.lanes.items(), key=order))
+        self.lanes = sort_lanes_by_tool(self.lanes)
 
     def handle_ready(self) -> None:
         """
@@ -154,6 +170,13 @@ class AfcToolchanger(afcUnit):
         super().handle_ready()
         self._sort_lanes_by_tool()
         tools = self._unit_tools()
+        for tool in tools:
+            if tool.tool is not None:
+                error_str = (f"[AFC_extruder {tool.name}] has a klipper-toolchanger 'tool' but "
+                             f"[AFC_Toolchanger {self.name}] does not use klipper-toolchanger. "
+                             "Remove the option, or set backend: ktc to keep using "
+                             "klipper-toolchanger.")
+                raise error(error_str)
         with_pin = [tool for tool in tools if tool.detect_state != DETECT_UNAVAILABLE]
         if (with_pin
             and len(with_pin) != len(tools)):
@@ -766,26 +789,31 @@ class AfcToolchanger(afcUnit):
         if not success:
             raise gcmd.error(error_string)
 
-def load_config_prefix(config: ConfigWrapper) -> AfcToolchanger:
+def load_config_prefix(config: ConfigWrapper) -> afcUnit:
     """
-    Builds the toolchanger unit class matching the `backend` option.
+    Builds the toolchanger unit class matching the `backend` option, `ktc` when it is not set.
 
     :param config: AFC_Toolchanger config section
-    :return AfcToolchanger: Toolchanger unit for the configured backend
+    :return afcUnit: Toolchanger unit for the configured backend
     """
-    backend = config.get("backend", "native").lower()
+    backend = config.get("backend", "ktc").lower()
+    if backend == "ktc":
+        # Imported here since AFC_ktc uses sort_lanes_by_tool from this module
+        try: from extras.AFC_ktc import AfcKtc
+        except: raise error(ERROR_STR.format(import_lib="AFC_ktc", trace=traceback.format_exc()))
+        return AfcKtc(config)
+
     if backend == "native":
         return AfcToolchanger(config)
 
     if backend == "atc":
         # Imported here since AFC_atc subclasses AfcToolchanger from this module
         try: from extras.AFC_atc import AfcAtc
-        except: raise error(ERROR_STR.format(import_lib="AFC_atc",
-                                             trace=traceback.format_exc()))
+        except: raise error(ERROR_STR.format(import_lib="AFC_atc", trace=traceback.format_exc()))
         return AfcAtc(config)
 
     error_str = (f"[{config.get_name()}] invalid backend '{backend}', "
-                 "valid options: atc, native")
+                 "valid options: atc, ktc, native")
     raise error(error_str)
 
 def load_config(config: ConfigWrapper):
