@@ -14,3 +14,8 @@ AFC_CLEAR_MESSAGE
 
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].lanes == ['extruder', 'extruder1'] }"
 ASSERT TEST="{ printer['AFC_Toolchanger Tools'].has_detection == True }"
+
+# The detection pin is a filament sensor in the web gui, named after the unit. A tool that
+# is already mounted at startup reports no pin change, so it starts out detected.
+ASSERT TEST="{ 'filament_switch_sensor Tools_tool_detect' in printer }"
+ASSERT TEST="{ printer['filament_switch_sensor Tools_tool_detect'].filament_detected == True }"

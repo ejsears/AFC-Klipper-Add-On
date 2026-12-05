@@ -107,6 +107,10 @@ pushes the filament for all of them, like a hotend changer. It needs no KTC and 
 - `detection_pin`: one pin for every tool that sees whether a tool is mounted. A triggered pin
   means no tool is mounted. AFC can verify that a tool is on the toolhead but not which one, so
   `AFC_VERIFY_TOOL_DETECTED` only checks presence. Tools must not set their own `detection_pin`.
+  The pin is also a filament sensor named `<unit name>_tool_detect` in Mainsail and Fluidd that
+  reads detected while a tool is mounted. `enable_sensors_in_gui` on `[AFC_Toolchanger]` shows or
+  hides it, and defaults to the value in `AFC.cfg`. Each time the tool is removed or mounted AFC
+  logs it.
 
 Each tool is an `[AFC_extruder]` named after its Klipper extruder: `extruder`, `extruder1` and so
 on. The first `[extruder]` has the motor pins. The others need a heater and a sensor but no

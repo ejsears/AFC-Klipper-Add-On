@@ -16,7 +16,7 @@ from configparser import Error as error
 from typing import TYPE_CHECKING, Any, Optional
 
 from extras.AFC_Toolchanger import AfcToolchanger
-from extras.AFC_utils import DETECT_UNAVAILABLE
+from extras.AFC_utils import DETECT_UNAVAILABLE, VirtualFilamentSensor
 
 if TYPE_CHECKING:
     from configfile import ConfigWrapper
@@ -45,9 +45,19 @@ class AfcAtc(AfcToolchanger):
         # Buttons only report changes and start untriggered, so a tool that is already mounted
         # at startup never produces a report. Start as mounted for that reason.
         self.tool_mounted: bool = True
+        # Shows the detection pin as a filament sensor in the web gui, overrides the AFC value
+        self.enable_sensors_in_gui: bool = config.getboolean("enable_sensors_in_gui",
+                                                             self.afc.enable_sensors_in_gui)
+        self.detect_sensor: Any = None
         if self.detection_pin:
             buttons = self.printer.load_object(config, "buttons")
             buttons.register_buttons([self.detection_pin], self._handle_detect)
+            # A second button on the pin is read with the polarity of the first one, which is
+            # the wrong way round for a sensor. A virtual sensor mirrors the tool state instead.
+            self.detect_sensor = VirtualFilamentSensor(self.printer, f"{self.name}_tool_detect",
+                                                       self.logger,
+                                                       show_in_gui=self.enable_sensors_in_gui)
+            self.detect_sensor.runout_helper.filament_present = self.tool_mounted
 
     def _handle_detect(self, eventtime: float, is_triggered: bool) -> None:
         """
@@ -57,6 +67,11 @@ class AfcAtc(AfcToolchanger):
         :param is_triggered: True when the pin is triggered, meaning no tool is mounted
         """
         self.tool_mounted = not is_triggered
+        if self.tool_mounted:
+            self.logger.info(f"{self.name} tool mounted")
+        else:
+            self.logger.info(f"{self.name} tool removed")
+        self.detect_sensor.runout_helper.note_filament_present(eventtime, self.tool_mounted)
         self.note_detect_change(eventtime)
 
     def handle_ready(self) -> None:

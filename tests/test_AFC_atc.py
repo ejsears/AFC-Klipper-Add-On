@@ -4,25 +4,29 @@ from __future__ import annotations
 
 from configparser import Error as ConfigError
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from extras.AFC_atc import AfcAtc
 from extras.AFC_Toolchanger import AfcToolchanger
-from extras.AFC_utils import DETECT_PRESENT
+from extras.AFC_utils import DETECT_PRESENT, VirtualFilamentSensor
 from tests.test_AFC_Toolchanger import _make_config_for_init, _make_native_tool
 
 PIN = "^nhk:gpio10"
 
 
-def _make_atc(values=None, motor=None, buttons=None):
+def _make_atc(values=None, motor=None, buttons=None, sensor=None):
     """Build a real AfcAtc through its own __init__. `motor` is registered as the klipper
     extruder named by `extruder_motor`, a stepper mock is used when it is not given. `buttons`
-    is the object klipper hands out for `buttons`."""
+    is the object klipper hands out for `buttons`. `sensor` replaces the class that makes the
+    filament sensor, a mock is used when it is not given."""
     config = _make_config_for_init(values=values)
     config.get_printer()._objects["buttons"] = buttons if buttons is not None else MagicMock()
-    unit = AfcAtc(config)
+    if sensor is None:
+        sensor = MagicMock()
+    with patch("extras.AFC_atc.VirtualFilamentSensor", sensor):
+        unit = AfcAtc(config)
     if motor is None:
         motor = SimpleNamespace(extruder_stepper=MagicMock())
     unit.printer._objects[unit.motor_extruder_name] = motor
@@ -68,12 +72,101 @@ class TestAfcAtcInit:
         assert unit.detection_pin == PIN
         buttons.register_buttons.assert_called_once_with([PIN], unit._handle_detect)
 
+    def test_no_detection_pin_adds_no_filament_sensor(self):
+        sensor = MagicMock()
+        unit = _make_atc(sensor=sensor)
+        assert unit.detect_sensor is None
+        sensor.assert_not_called()
+
+    def test_the_detection_pin_is_mirrored_by_a_virtual_filament_sensor(self):
+        sensor = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN}, sensor=sensor)
+        sensor.assert_called_once_with(unit.printer, "my_tc_tool_detect", unit.logger,
+                                       show_in_gui=False)
+        assert unit.detect_sensor is sensor.return_value
+
+    def test_the_sensor_starts_out_detected_like_the_unit_starts_out_mounted(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        assert unit.tool_mounted is True
+        assert unit.detect_sensor.runout_helper.filament_present is True
+
+    def test_the_sensor_is_hidden_from_the_gui_like_the_afc_default(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        assert unit.enable_sensors_in_gui is False
+
+    def test_the_afc_default_decides_whether_the_sensor_is_shown(self):
+        config = _make_config_for_init(values={"detection_pin": PIN})
+        config.get_printer()._objects["buttons"] = MagicMock()
+        config.get_printer()._afc.enable_sensors_in_gui = True
+        sensor = MagicMock()
+        with patch("extras.AFC_atc.VirtualFilamentSensor", sensor):
+            unit = AfcAtc(config)
+        assert unit.enable_sensors_in_gui is True
+        assert sensor.call_args.kwargs["show_in_gui"] is True
+
+    def test_enable_sensors_in_gui_on_the_unit_overrides_the_afc_default(self):
+        sensor = MagicMock()
+        unit = _make_atc(values={"detection_pin": PIN, "enable_sensors_in_gui": True},
+                         sensor=sensor)
+        assert unit.enable_sensors_in_gui is True
+        assert sensor.call_args.kwargs["show_in_gui"] is True
+
+    def test_enable_sensors_in_gui_is_read_even_without_a_detection_pin(self):
+        unit = _make_atc(values={"enable_sensors_in_gui": True})
+        assert unit.enable_sensors_in_gui is True
+        assert unit.detect_sensor is None
+
+
+class TestAfcAtcDetectSensorWithTheRealClass:
+    """The mirror runs on AFC's real VirtualFilamentSensor, not only on a mock."""
+
+    def test_the_sensor_follows_the_pin(self):
+        unit = _make_atc(values={"detection_pin": PIN}, sensor=VirtualFilamentSensor)
+        status = unit.detect_sensor.get_status
+        unit.logger.messages.clear()
+        assert status(None)["filament_detected"] is True
+        unit._handle_detect(1.0, True)
+        assert status(None)["filament_detected"] is False
+        unit._handle_detect(2.0, False)
+        assert status(None)["filament_detected"] is True
+        assert unit.logger.messages == [("info", "my_tc tool removed"),
+                                        ("info", "my_tc tool mounted")]
+
+    def test_it_never_pauses_a_print(self):
+        unit = _make_atc(values={"detection_pin": PIN}, sensor=VirtualFilamentSensor)
+        helper = unit.detect_sensor.runout_helper
+        assert helper.sensor_enabled is False
+        assert helper.runout_callback is None
+
 
 class TestAfcAtcHandleDetect:
     def test_a_triggered_pin_means_no_tool_is_mounted(self):
         unit = _make_atc(values={"detection_pin": PIN})
         unit._handle_detect(1.0, True)
         assert unit.tool_mounted is False
+
+    def test_a_removed_tool_is_logged(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.logger.messages.clear()
+        unit._handle_detect(1.0, True)
+        assert unit.logger.messages == [("info", "my_tc tool removed")]
+
+    def test_a_mounted_tool_is_logged(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.tool_mounted = False
+        unit.logger.messages.clear()
+        unit._handle_detect(1.0, False)
+        assert unit.logger.messages == [("info", "my_tc tool mounted")]
+
+    def test_every_change_is_logged_once(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit.logger.messages.clear()
+        unit._handle_detect(1.0, True)
+        unit._handle_detect(2.0, False)
+        unit._handle_detect(3.0, True)
+        assert unit.logger.messages == [("info", "my_tc tool removed"),
+                                        ("info", "my_tc tool mounted"),
+                                        ("info", "my_tc tool removed")]
 
     def test_an_untriggered_pin_means_a_tool_is_mounted(self):
         unit = _make_atc(values={"detection_pin": PIN})
@@ -86,6 +179,16 @@ class TestAfcAtcHandleDetect:
         unit.note_detect_change = MagicMock()
         unit._handle_detect(5.5, True)
         unit.note_detect_change.assert_called_once_with(5.5)
+
+    def test_a_triggered_pin_tells_the_sensor_no_filament_is_detected(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit._handle_detect(3.5, True)
+        unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(3.5, False)
+
+    def test_an_untriggered_pin_tells_the_sensor_filament_is_detected(self):
+        unit = _make_atc(values={"detection_pin": PIN})
+        unit._handle_detect(4.5, False)
+        unit.detect_sensor.runout_helper.note_filament_present.assert_called_once_with(4.5, True)
 
 
 class TestAfcAtcHandleReady:

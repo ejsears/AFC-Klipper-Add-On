@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AFC_VERIFY_TOOL_DETECTED`. See `docs/Toolchanger_Migration.md`. Re-run `install-afc.sh` after
   updating so the new `AFC_rounded_path.py` and `AFC_ktc.py` are linked into Klipper.
 - `backend: atc` for toolheads where every tool has its own heater but one motor and one detection
-  pin are shared. The installer has an ATC unit type with a tool count.
+  pin are shared. The detection pin shows as a filament sensor in Mainsail and Fluidd, and AFC logs
+  each time the tool is removed or mounted. The installer has an ATC unit type with a tool count.
 
 ### Updated
 - `AFC_ACE_FEED_ASSIST` macro now does not require `ENABLE` and instead return the status of if the assist is active or not.
