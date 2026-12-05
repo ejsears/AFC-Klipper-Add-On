@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [12-05-2026]
+### Added
+- `AFC_DOCK_TOOL` and `AFC_UNDOCK_TOOL` macros in `templates/atc/macros/Dock.cfg`, copied by
+  the installer for an ATC unit and usable with native toolchangers. Each does a fast move to
+  a per-tool safe position, a slow move into the dock and a slow move away along
+  `params_detach_axis`, then checks the detection pin.
+- `AFC_VERIFY_TOOL_DETECTED EXTRUDER=none` checks that no tool is mounted.
 ### Fixed
 - Fixed breaking change from klipper(f7e0207c4)
 

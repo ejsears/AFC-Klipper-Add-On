@@ -17,10 +17,12 @@ backend: atc
 # Defaults for every tool, a tool can override them in its own [AFC_extruder] section.
 # End the ROUNDED_G0 chain with D=0 so the toolhead is clear of the docks when AFC takes
 # over. AFC returns the toolhead to its position before the change and lowers Z first.
+# AFC_DOCK_TOOL and AFC_UNDOCK_TOOL do the moves from the per-tool params_* below, see
+# templates/atc/macros/Dock.cfg. Or write your own moves instead.
 #pickup_gcode:
-#    <moves that dock the mounted tool and latch the new one>
+#    AFC_UNDOCK_TOOL TOOL={tool.name}
 #dropoff_gcode:
-#    <moves that park the mounted tool in its dock>
+#    AFC_DOCK_TOOL TOOL={tool.name}
 
 # One [AFC_extruder] per tool. The section name is the klipper extruder it uses, extruder
 # for the first one and extruder1, extruder2 and so on for the rest.

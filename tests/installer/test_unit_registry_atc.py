@@ -136,6 +136,33 @@ class TestAtcCopyFiles:
         text = (ctx.afc_config_dir / "AFC_Hardware.cfg").read_text()
         assert text == render_atc_config("Rack", 3)
 
+    def test_the_dock_macros_are_copied_into_the_macros_folder(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx, _, console, _ = self.run(printer_tree, "Tools", 2)
+        source = ctx.afc_path / "templates" / "atc" / "macros" / "Dock.cfg"
+        copied = ctx.afc_config_dir / "macros" / "Dock.cfg"
+        assert source.read_text() != ""
+        assert copied.read_text() == source.read_text()
+        assert console.messages == []
+
+    def test_an_existing_dock_macro_file_is_kept_when_the_user_skips(
+        self, printer_tree: PrinterTree
+    ) -> None:
+        ctx = make_ctx(printer_tree)
+        macros = ctx.afc_config_dir / "macros"
+        macros.mkdir(parents=True, exist_ok=True)
+        (macros / "Dock.cfg").write_text("mine\n")
+        sel = UnitSelection(installation_type=ATC, unit_name="Tools", atc_tools=2)
+        console, prompter = RecordingConsole(), ScriptedPrompter(["s"])
+        tool_unit().copy_files(ctx, console, prompter, sel)
+        assert (macros / "Dock.cfg").read_text() == "mine\n"
+        assert prompter.prompts == [OVERWRITE_PROMPT]
+        assert console.messages == [
+            ("WARNING", f"Destination already exists: {macros / 'Dock.cfg'}"),
+            ("INFO", f"Skipped: {macros / 'Dock.cfg'}"),
+        ]
+
     def test_an_existing_file_is_kept_when_the_user_skips(self, printer_tree: PrinterTree) -> None:
         ctx = make_ctx(printer_tree)
         ctx.afc_config_dir.mkdir(parents=True, exist_ok=True)

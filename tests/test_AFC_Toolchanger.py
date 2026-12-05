@@ -1684,6 +1684,21 @@ class TestCmdAFCVerifyToolDetected:
         tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "e1"}))
         tool._verify_detected.assert_called_once_with(other)
 
+    def test_none_expects_no_tool_even_with_active_tool(self):
+        tool = _make_native_toolchanger()
+        tool.has_detection = True
+        tool.active_tool = _make_native_tool(tool, "e0", "extruder", 0)
+        tool._verify_detected = MagicMock()
+        tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "None"}))
+        tool._verify_detected.assert_called_once_with(None)
+
+    def test_none_mismatch_error_propagates(self):
+        tool = _make_native_toolchanger()
+        tool.has_detection = True
+        tool.detected_tool = _make_native_tool(tool, "e0", "extruder", 0)
+        with pytest.raises(Exception, match="Expected tool None but detected e0"):
+            tool.cmd_AFC_VERIFY_TOOL_DETECTED(_build_gcmd({"EXTRUDER": "none"}))
+
     def test_unknown_extruder_raises(self):
         tool = _make_native_toolchanger()
         tool.has_detection = True

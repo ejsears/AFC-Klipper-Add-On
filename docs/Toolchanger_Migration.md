@@ -86,6 +86,35 @@ its `params_*`, `name`, `tool_number`, `gcode_*_offset`, `fan`, `detect_state`),
 Gcode offsets are zeroed while the templates run, so moves are in toolhead coordinates, and the
 tool's `gcode_*_offset` are applied again once the swap is done.
 
+## Dock and undock macros
+
+`AFC_DOCK_TOOL TOOL=<name>` and `AFC_UNDOCK_TOOL TOOL=<name>` do the moves of a dock. The
+installer copies `templates/atc/macros/Dock.cfg` to `macros/` in your AFC config for an ATC unit.
+For `native`, copy it there yourself. With them `pickup_gcode` and `dropoff_gcode` can be
+as short as:
+
+```ini
+pickup_gcode:
+    AFC_UNDOCK_TOOL TOOL={tool.name}
+dropoff_gcode:
+    AFC_DOCK_TOOL TOOL={tool.name}
+```
+
+Both move fast to the safe position of the tool, slowly to its dock position, then slowly away
+along the detach axis, and back fast to the safe position. The undock checks with
+`AFC_VERIFY_TOOL_DETECTED` that the tool is mounted before it is pulled out of the dock. The dock
+checks that no tool is mounted after the detach move. Without detection pins the checks do
+nothing. They read these options of the `[AFC_extruder]`, or the defaults on `[AFC_Toolchanger]`:
+
+| Option | Meaning |
+| --- | --- |
+| `params_park_x/y/z` | Dock position, required |
+| `params_safe_x/y/z` | Safe position for fast moves. X and Y are required, Z defaults to `params_park_z` |
+| `params_detach_axis` | `'x'`, `'y'` or `'z'`, quoted, the axis that leaves the dock |
+| `params_detach_distance` | Signed distance in mm along that axis |
+| `params_dock_fast_speed` | mm/s for moves to the safe position, default 150 |
+| `params_dock_slow_speed` | mm/s for moves into and out of the dock, default 10 |
+
 ## Without detection pins
 
 AFC assumes no tool is mounted after a restart. The first `AFC_SELECT_TOOL` then skips the dropoff.

@@ -724,11 +724,12 @@ class AfcToolchanger(afcUnit):
         Errors if the tool seen by the detection pins is not the expected one. Does nothing when
         tools have no detection_pin. Dock macros can call this in the middle of a pickup path.
 
-        `EXTRUDER` - extruder of the expected tool, defaults to the active tool
+        `EXTRUDER` - extruder of the expected tool, defaults to the active tool. Use `none` to
+        expect that no tool is mounted.
 
         Usage
         -----
-        `AFC_VERIFY_TOOL_DETECTED EXTRUDER=<extruder_name>`
+        `AFC_VERIFY_TOOL_DETECTED EXTRUDER=<extruder_name or none>`
 
         Example
         -----
@@ -740,7 +741,9 @@ class AfcToolchanger(afcUnit):
             return
         tool_key = gcmd.get("EXTRUDER", "")
         tool = self.active_tool
-        if tool_key:
+        if tool_key.lower() == "none":
+            tool = None
+        elif tool_key:
             tool = self._find_tool(tool_key)
             if tool is None:
                 error_str = f"Key:{tool_key} invalid for EXTRUDER"
