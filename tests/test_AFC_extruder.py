@@ -2956,3 +2956,34 @@ class TestToolFan:
                                                               "AFC_extruder extruder1")
 
 
+class TestAFCExtruderInitStepperKinematics:
+    def _make(self, alloc_arg_count):
+        ffi_main = MagicMock()
+        ffi_lib = MagicMock()
+        ffi_main.typeof.return_value.args = [object()] * alloc_arg_count
+        ffi_main.gc = lambda obj, free_fn: obj
+        with patch("chelper.get_ffi", return_value=(ffi_main, ffi_lib)):
+            ext = _make_afc_extruder_as_standalone(
+                extruder_values={"toolchanger_unit": "Tools"})
+        return ext, ffi_lib
+
+    def test_three_arg_alloc_uses_coefficients(self):
+        ext, ffi_lib = self._make(3)
+
+        ffi_lib.cartesian_stepper_alloc.assert_called_once_with(1., 0., 0.)
+        assert ext.stepper_kinematics is ffi_lib.cartesian_stepper_alloc.return_value
+
+    def test_one_arg_alloc_uses_axis_char(self):
+        ext, ffi_lib = self._make(1)
+
+        ffi_lib.cartesian_stepper_alloc.assert_called_once_with(b'x')
+        assert ext.stepper_kinematics is ffi_lib.cartesian_stepper_alloc.return_value
+
+    def test_no_toolchanger_unit_skips_alloc(self):
+        ffi_main = MagicMock()
+        ffi_lib = MagicMock()
+        with patch("chelper.get_ffi", return_value=(ffi_main, ffi_lib)):
+            ext = _make_afc_extruder_as_standalone()
+
+        ffi_lib.cartesian_stepper_alloc.assert_not_called()
+        assert not hasattr(ext, "stepper_kinematics")
