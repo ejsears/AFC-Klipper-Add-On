@@ -106,6 +106,8 @@ class AfcToolchanger(afcUnit):
     native_swap = True
     # Value of the backend option that selects this class
     backend_name = "native"
+    # True to activate the klipper extruder after the pickup, not before it
+    activate_after_pickup = False
 
     def __init__(self, config: ConfigWrapper) -> None:
         super().__init__(config)
@@ -130,6 +132,9 @@ class AfcToolchanger(afcUnit):
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED,
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_help,
                                          self.cmd_AFC_VERIFY_TOOL_DETECTED_options)
+
+        self.functions.register_commands(self.afc.show_macros, "AFC_LOG", self.cmd_AFC_LOG,
+                                         self.cmd_AFC_LOG_help, self.cmd_AFC_LOG_options)
 
         self.gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, 'gcode_macro')
         self.gcode_move: GCodeMove = self.printer.load_object(config, 'gcode_move')
@@ -192,6 +197,14 @@ class AfcToolchanger(afcUnit):
         if any(tool.fan_name for tool in tools):
             self._register_fan_commands()
 
+    def mounted_tool_name(self) -> Optional[str]:
+        """
+        Name of the active tool, saved to the vars file for units that set `persist_active_tool`.
+
+        :return Optional[str]: Name of the active tool, None if no tool is active
+        """
+        return self.active_tool.name if self.active_tool is not None else None
+
     def _unit_tools(self) -> List[AFCExtruder]:
         """
         Extruders that belong to this toolchanger unit.
@@ -227,6 +240,14 @@ class AfcToolchanger(afcUnit):
             or self.active_tool is not None
             or tool is None):
             return
+        self._adopt_tool(tool)
+
+    def _adopt_tool(self, tool: AFCExtruder) -> None:
+        """
+        Makes a tool the active one so its offsets and fan apply.
+
+        :param tool: Tool mounted on the toolhead
+        """
         self._set_active_tool(tool)
         self.transform.tool = tool
         if tool.fan_name:
@@ -342,7 +363,8 @@ class AfcToolchanger(afcUnit):
     }
     def cmd_AFC_SELECT_TOOL(self, gcmd: GCodeCommand):
         """
-        Select's tool based off passed in extruder name
+        Select's tool based off passed in extruder name. A failed swap is reported and then
+        raised, so a calling macro stops like it does with klipper-toolchanger.
 
         Usage
         -----
@@ -359,7 +381,9 @@ class AfcToolchanger(afcUnit):
 
         if tool:
             if tool.tc_lane is not None:
-                self.tool_swap(tool.tc_lane, gcmd=gcmd)
+                if not self.tool_swap(tool.tc_lane, gcmd=gcmd):
+                    error_str = f"Tool change to {tool_key} failed"
+                    raise gcmd.error(error_str)
             else:
                 self.logger.error(f"Tool '{tool_key}' does not have a valid 'tc_lane' attribute.")
         else:
@@ -368,7 +392,9 @@ class AfcToolchanger(afcUnit):
     cmd_AFC_UNSELECT_TOOL_help = "Unselects and docks current tool on shuttle"
     def cmd_AFC_UNSELECT_TOOL(self, gcmd: GCodeCommand):
         """
-        Unselects the current tool and docks it, using the tool's dropoff_gcode or custom_unselect
+        Unselects the current tool and docks it, using the tool's dropoff_gcode or custom_unselect.
+        A failed dock is reported and then raised, so a calling macro stops like it does with
+        klipper-toolchanger.
 
         Usage
         -----
@@ -392,7 +418,8 @@ class AfcToolchanger(afcUnit):
         elif not self._native_swap(None, gcmd):
             if current_extruder:
                 current_extruder.status = State.IDLE
-            return
+            error_str = "Unselecting the tool failed"
+            raise gcmd.error(error_str)
 
         # Need to wait for moves to finish before calling activate again to prevent race condition
         self.afc.toolhead.wait_moves()
@@ -492,8 +519,10 @@ class AfcToolchanger(afcUnit):
     def _native_swap(self, lane: Optional[AFCLane], gcmd: AFCGcmd) -> bool:
         """
         Dock the active tool with its dropoff_gcode and pick up the lane's tool with its
-        pickup_gcode. Gcode offsets are zeroed while docking so macros work in toolhead
-        coordinates. The position is not moved back here, AFC restores it after the toolchange.
+        pickup_gcode. The klipper extruder is activated before the pickup, or after it and the
+        sensor check when `activate_after_pickup` is set. Gcode offsets are zeroed while docking
+        so macros work in toolhead coordinates. The position is not moved back here, AFC
+        restores it after the toolchange.
 
         :param lane: Lane whose tool to pick up, None to only dock the active tool
         :param gcmd: command context the templates are run through
@@ -526,17 +555,22 @@ class AfcToolchanger(afcUnit):
             if old_tool is not None:
                 self._run_template(old_tool.dropoff_gcode, old_tool, context, gcmd)
             self._set_active_tool(new_tool)
-            if lane is not None:
+            if (lane is not None
+                and not self.activate_after_pickup):
                 lane.activate_toolhead_extruder()
             self._transfer_fan(new_tool, gcmd)
             if new_tool is not None:
                 self._run_template(new_tool.pickup_gcode, new_tool, context, gcmd)
                 if self.has_detection:
                     self._verify_detected(new_tool)
+                if (lane is not None
+                    and self.activate_after_pickup):
+                    lane.activate_toolhead_extruder()
                 self._run_template(new_tool.after_change_gcode, new_tool, context, gcmd)
             self.transform.tool = new_tool
             self.gcode_move.reset_last_position()
             self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
+            self.afc.save_vars()
         except self.printer.command_error as e:
             self._recover_from_swap_error(state_saved, gcmd)
             error_str = f"Tool change failed on {self.name}: {e}"
@@ -559,6 +593,7 @@ class AfcToolchanger(afcUnit):
         if state_saved:
             self.gcode_move.reset_last_position()
             self.afc.run_script("RESTORE_GCODE_STATE NAME=_afc_toolchange MOVE=0", gcmd=gcmd)
+        self.afc.save_vars()
 
     def _start_position(self, tool: Optional[AFCExtruder]) -> Dict[str, float]:
         """
@@ -723,6 +758,7 @@ class AfcToolchanger(afcUnit):
         """
         Errors if the tool seen by the detection pins is not the expected one. Does nothing when
         tools have no detection_pin. Dock macros can call this in the middle of a pickup path.
+        A passing check is logged as debug, shown in the console when `debug: True` is set.
 
         `EXTRUDER` - extruder of the expected tool, defaults to the active tool. Use `none` to
         expect that no tool is mounted.
@@ -749,6 +785,44 @@ class AfcToolchanger(afcUnit):
                 error_str = f"Key:{tool_key} invalid for EXTRUDER"
                 raise gcmd.error(error_str)
         self._verify_detected(tool)
+        if tool is None:
+            self.logger.debug("Verified no tool is mounted")
+        else:
+            self.logger.debug(f"Verified tool {tool.name} is mounted")
+
+    cmd_AFC_LOG_help = "Write a message to AFC.log"
+    cmd_AFC_LOG_options = {
+        "MSG": {"type": "string", "default": ""},
+        "LEVEL": {"type": "string", "default": "info"}
+    }
+    def cmd_AFC_LOG(self, gcmd: GCodeCommand) -> None:
+        """
+        Writes a message to AFC.log so gcode macros can leave a trail. `info` also shows in the
+        console, `debug` only goes to the log.
+
+        `MSG` - message to log
+
+        `LEVEL` - `info` or `debug`, defaults to `info`
+
+        Usage
+        -----
+        `AFC_LOG MSG=<message> LEVEL=<info or debug>`
+
+        Example
+        -----
+        ```
+        AFC_LOG MSG="Tool docked" LEVEL=debug
+        ```
+        """
+        message = gcmd.get("MSG", "")
+        level = gcmd.get("LEVEL", "info").lower()
+        if level == "info":
+            self.logger.info(message)
+        elif level == "debug":
+            self.logger.debug(message, only_debug=True)
+        else:
+            error_str = f"LEVEL must be info or debug, got {level}"
+            raise gcmd.error(error_str)
 
     cmd_AFC_SET_TOOLHEAD_LED_help = "Turns on leds for toolhead specified by mapping, does not affect status led if status_led_idx variable is provided"
     cmd_AFC_SET_TOOLHEAD_LED_options = {

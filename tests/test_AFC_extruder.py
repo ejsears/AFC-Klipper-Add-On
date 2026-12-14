@@ -500,6 +500,93 @@ class TestVirtualToolStart:
         assert ext.tc_lane._load_state is False
 
 
+class TestCancelTempWait:
+    def _make(self, distance, loaded_before):
+        ext = TestVirtualToolStart()._make_standalone_virtual()
+        ext.restore_virtual_tool_start(loaded_before, gcmd="callback")
+        ext.load_active = True
+        ext.current_move_distance = distance
+        ext._captured_toolhead_temp = {"temp": 200}
+        ext.afc.save_vars = MagicMock()
+        ext.afc.restore_toolhead_temp = MagicMock()
+        heater = MagicMock()
+        heater.get_temp.return_value = (27.0, 0.0)
+        ext.get_heater = MagicMock(return_value=heater)
+        ext.move_extruder = MagicMock()
+        ext.logger.messages.clear()
+        return ext
+
+    def test_a_turned_off_heater_stops_the_timer_without_moving_filament(self):
+        ext = self._make(72.0, loaded_before=False)
+        ext.tool_start_state = True
+        assert ext.temp_check_cb(0.0) == ext.reactor.NEVER
+        ext.move_extruder.assert_not_called()
+
+    def test_a_cancelled_load_goes_back_to_unloaded(self):
+        ext = self._make(72.0, loaded_before=False)
+        ext.tool_start_state = True
+        ext.temp_check_cb(0.0)
+        assert ext.tool_start_state is False
+        assert ext.fila_tool_start.runout_helper.filament_present is False
+        assert ext.tc_lane._load_state is False
+        assert ext.tc_lane.prep_state is False
+        assert ext.tc_lane.status == AFCLaneState.NONE
+        assert ext.load_active is False
+        assert ext.current_move_distance == 0
+
+    def test_a_cancelled_unload_goes_back_to_loaded(self):
+        ext = self._make(-100.0, loaded_before=True)
+        ext.tool_start_state = False
+        ext.temp_check_cb(0.0)
+        assert ext.tool_start_state is True
+        assert ext.fila_tool_start.runout_helper.filament_present is True
+        assert ext.tc_lane._load_state is True
+        assert ext.tc_lane.prep_state is True
+        assert ext.tc_lane.status == AFCLaneState.TOOLED
+        assert ext.load_active is False
+        assert ext.current_move_distance == 0
+
+    def test_the_captured_temperature_is_restored_and_cleared(self):
+        ext = self._make(72.0, loaded_before=False)
+        ext.temp_check_cb(0.0)
+        ext.afc.restore_toolhead_temp.assert_called_once_with(temp_state={"temp": 200},
+                                                              async_restore=True)
+        assert ext._captured_toolhead_temp is None
+        ext.afc.save_vars.assert_called_once_with()
+
+    def test_a_cancelled_load_is_logged(self):
+        ext = self._make(72.0, loaded_before=False)
+        ext.temp_check_cb(0.0)
+        assert ext.logger.messages[-1] == (
+            "error", f"{ext.th_extruder_name} heater was turned off, load of "
+                     f"{ext.name} cancelled")
+
+    def test_a_cancelled_unload_is_logged(self):
+        ext = self._make(-100.0, loaded_before=True)
+        ext.temp_check_cb(0.0)
+        assert ext.logger.messages[-1] == (
+            "error", f"{ext.th_extruder_name} heater was turned off, unload of "
+                     f"{ext.name} cancelled")
+
+    def test_a_hardware_sensor_keeps_its_own_lane_load_state(self):
+        ext = self._make(72.0, loaded_before=False)
+        ext.tool_start = "PD3"
+        ext.tc_lane._load_state = True
+        ext.tc_lane.prep_state = True
+        ext.temp_check_cb(0.0)
+        assert ext.tc_lane._load_state is True
+        assert ext.tc_lane.prep_state is True
+        assert ext.tc_lane.status == AFCLaneState.NONE
+
+    def test_a_heater_that_is_still_heating_keeps_waiting(self):
+        ext = self._make(72.0, loaded_before=False)
+        ext.get_heater().get_temp.return_value = (27.0, 235.0)
+        ret = ext.temp_check_cb(0.0)
+        assert ret == ext.reactor.monotonic() + 1
+        ext.afc.restore_toolhead_temp.assert_not_called()
+        assert ext.load_active is True
+
+
 # -- u1_filament_sensor_name: a U1-style motion sensor -------------------------
 
 class TestU1ToolStartEndstop:
@@ -2752,6 +2839,38 @@ class TestToolTemplate:
 
     def test_toolchanger_section_without_option_defaults_to_empty(self):
         ext, config, template, gcode_macro = self._call({})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
+
+    def test_atc_unit_without_text_gets_the_built_in_template(self):
+        from extras.AFC_utils import ATC_PICKUP_GCODE
+        ext, config, template, gcode_macro = self._call({"backend": "atc"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
+
+    def test_atc_backend_name_is_case_insensitive(self):
+        from extras.AFC_utils import ATC_PICKUP_GCODE
+        ext, config, template, gcode_macro = self._call({"backend": "ATC"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", ATC_PICKUP_GCODE)
+
+    def test_atc_unit_text_wins_over_the_built_in_template(self):
+        ext, config, template, gcode_macro = self._call({"backend": "atc",
+                                                         "pickup_gcode": "G0 X1"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "G0 X1")
+
+    def test_atc_unit_has_no_built_in_text_for_other_options(self):
+        from tests.conftest import MockConfig
+        ext = _make_real_extruder()
+        config = MockConfig(values={})
+        tc_config = MockConfig(values={"backend": "atc"})
+        ext._tool_template(config, tc_config, "before_change_gcode")
+        gcode_macro = ext.printer._objects["gcode_macro"]
+        gcode_macro.load_template.assert_called_with(config, "before_change_gcode", "")
+
+    def test_other_backends_get_no_built_in_template(self):
+        ext, config, template, gcode_macro = self._call({"backend": "native"})
+        gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
+
+    def test_no_toolchanger_section_gets_no_built_in_template(self):
+        ext, config, template, gcode_macro = self._call()
         gcode_macro.load_template.assert_called_with(config, "pickup_gcode", "")
 
 

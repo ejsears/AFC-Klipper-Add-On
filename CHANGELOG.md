@@ -7,12 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [12-05-2026]
 ### Added
-- `AFC_DOCK_TOOL` and `AFC_UNDOCK_TOOL` macros in `templates/atc/macros/Dock.cfg`, copied by
-  the installer for an ATC unit and usable with native toolchangers. Each does a fast move to
-  a per-tool safe position, a slow move into the dock and a slow move away along
-  `params_detach_axis`, then checks the detection pin.
+- Built-in pickup and dropoff moves for `backend: atc`. They run when no `pickup_gcode` or
+  `dropoff_gcode` is set and use the dock params of klipper-toolchanger: `params_park_x/y/z`,
+  `params_safe_y`, `params_close_y`, `params_fast_speed`, `params_path_speed`,
+  `params_dropoff_path` and `params_pickup_path`. `params_round_distance` rounds the approach
+  moves with `ROUNDED_G0`. The sensor is checked at a path point with `verify`, for a pickup and
+  a dropoff, and after a dropoff.
 - `AFC_VERIFY_TOOL_DETECTED EXTRUDER=none` checks that no tool is mounted.
+- The atc backend saves the mounted tool in `AFC.var.unit` and restores it after a restart while
+  the detection pin still sees a tool.
+- `AFC_SET_ACTIVE_TOOL EXTRUDER=<name or none>` tells an atc unit which tool is mounted, without
+  moving.
+- `AFC_VERIFY_TOOL_DETECTED` logs a passing check as debug, shown in the console with `debug: True`.
+- `AFC_LOG MSG=<text> LEVEL=<info|debug>` writes a message to `AFC.log`. The built-in ATC moves
+  use it to log their start and end.
+### Updated
+- The built-in ATC approach moves go to the `x` of the first path move too, not only `z` and `y`.
+- The atc backend activates the klipper extruder after the pickup and its sensor check, not before.
+- `AFC_SELECT_TOOL` and `AFC_UNSELECT_TOOL` raise after reporting a failed swap on the native and
+  atc backends, so a calling macro stops like it does with klipper-toolchanger.
 ### Fixed
+- A load or unload of a standalone extruder waiting for its hotend is cancelled when the heater
+  is turned off, not polled forever.
 - Fixed breaking change from klipper(f7e0207c4)
 
 ## [12-03-2026]

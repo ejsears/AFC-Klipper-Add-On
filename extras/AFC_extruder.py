@@ -42,7 +42,7 @@ except: raise error("Error when trying to import AFC_utils.ERROR_STR\n{trace}".f
 
 try: from extras.AFC_utils import (add_filament_switch, VirtualFilamentSensor,
                                    PollingEndstopWrapper, DETECT_UNAVAILABLE, DETECT_ABSENT,
-                                   DETECT_PRESENT)
+                                   DETECT_PRESENT, ATC_DEFAULT_TEMPLATES)
 except: raise error(ERROR_STR.format(import_lib="AFC_utils", trace=traceback.format_exc()))
 
 try: from extras.AFC_lane import AFCLane, AFCU1Lane
@@ -505,7 +505,8 @@ class AFCExtruder:
     def _tool_template(self, config: ConfigWrapper, tc_config: Optional[ConfigWrapper],
                        option: str) -> TemplateWrapper:
         """
-        Gcode template from this section, falling back to the toolchanger section, then empty.
+        Gcode template from this section, falling back to the toolchanger section, then to the
+        built-in text of an atc unit, then empty.
 
         :param config: This `[AFC_extruder]` config section
         :param tc_config: `[AFC_Toolchanger]` config section, if any
@@ -513,6 +514,10 @@ class AFCExtruder:
         :return TemplateWrapper: Loaded template
         """
         default = tc_config.get(option, "") if tc_config is not None else ""
+        if (not default
+            and tc_config is not None
+            and tc_config.get("backend", "ktc").lower() == "atc"):
+            default = ATC_DEFAULT_TEMPLATES.get(option, "")
         gcode_macro: PrinterGCodeMacro = self.printer.load_object(config, "gcode_macro")
         template: TemplateWrapper = gcode_macro.load_template(config, option, default)
         return template
@@ -1118,6 +1123,10 @@ class AFCExtruder:
         heater = self.get_heater()
         current_temp, target_temp = heater.get_temp(eventtime)
 
+        if target_temp <= 0:
+            self._cancel_temp_wait()
+            return self.reactor.NEVER
+
         if (current_temp >= target_temp - self.afc.temp_wait_tolerance
             and current_temp <= target_temp + self.afc.temp_wait_tolerance):
             if self.tool_start_state:
@@ -1143,6 +1152,26 @@ class AFCExtruder:
             self.logger.debug(f"{self.th_extruder_name}: waiting for temp: {current_temp}")
 
         return self.reactor.monotonic() + 1
+
+    def _cancel_temp_wait(self) -> None:
+        """
+        Cancels a load or unload that is waiting for the hotend after its heater was turned off.
+        The lane and the virtual sensor go back to the state from before the sequence started.
+        """
+        loaded_before = self.current_move_distance < 0
+        action = "unload" if loaded_before else "load"
+        self.load_active = False
+        self._set_standalone_lane_states(loaded_before, gcmd="callback")
+        self._apply_virtual_tool_start_state(loaded_before)
+        if self.tool_start == "virtual":
+            self.tc_lane._load_state = self.tc_lane.prep_state = loaded_before
+        self.tc_lane.status = AFCLaneState.TOOLED if loaded_before else AFCLaneState.NONE
+        self.afc.restore_toolhead_temp(temp_state=self._captured_toolhead_temp, async_restore=True)
+        self._captured_toolhead_temp = None
+        self.current_move_distance = 0
+        self.afc.save_vars()
+        self.logger.error(f"{self.th_extruder_name} heater was turned off, {action} of "
+                          f"{self.name} cancelled")
 
     def _update_tool_stn(self, length):
         """

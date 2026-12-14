@@ -27,7 +27,6 @@ from installer.unit_registry.options import (
 from installer.unit_registry.selection import UnitSelection
 
 DEFAULT_UNIT_NAME = "Tools"
-_DOCK_MACROS = "Dock.cfg"
 
 
 class Atc(UnitType):
@@ -59,7 +58,7 @@ class Atc(UnitType):
         self, ctx: Context, console: Console, prompter: Prompter, sel: UnitSelection
     ) -> None:
         """
-        Generate the hardware file for the chosen number of tools and copy the dock macros.
+        Generate the hardware file for the chosen number of tools.
 
         A name still at the generic install default `Turtle_1` becomes `Tools` (this updates
         the selection). An existing hardware file is only replaced if the user agrees.
@@ -76,10 +75,6 @@ class Atc(UnitType):
             generated = Path(workdir) / "AFC_Hardware.cfg"
             generated.write_text(text)
             safe_copy(ctx, console, prompter, generated, ctx.afc_config_dir / "AFC_Hardware.cfg")
-        macros = ctx.afc_config_dir / "macros"
-        macros.mkdir(parents=True, exist_ok=True)
-        source = ctx.afc_path / "templates" / "atc" / "macros" / _DOCK_MACROS
-        safe_copy(ctx, console, prompter, source, macros / _DOCK_MACROS)
 
     def message(self, ctx: Context, sel: UnitSelection) -> str:
         """
@@ -98,8 +93,9 @@ class Atc(UnitType):
             if name not in existing
         ]
         message = (
-            "\n- Set the detection_pin, dock positions (params_park_x/y/z), params_safe_y and "
-            f"the pickup_gcode and dropoff_gcode in {ctx.afc_config_dir}/AFC_Hardware.cfg\n"
+            "\n- Set the detection_pin, the dock positions (params_park_x/y/z) and the dock "
+            "params (params_safe_y, params_fast_speed, params_path_speed, params_dropoff_path "
+            f"and params_pickup_path) in {ctx.afc_config_dir}/AFC_Hardware.cfg\n"
         )
         if missing:
             message += (
