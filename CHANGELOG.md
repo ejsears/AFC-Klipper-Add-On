@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AFC_VERIFY_TOOL_DETECTED EXTRUDER=none` checks that no tool is mounted.
 - The atc backend saves the mounted tool in `AFC.var.unit` and restores it after a restart while
   the detection pin still sees a tool.
+- `AFC_CALIBRATE_TOOL_Z` measures the Z offset of every tool of a toolchanger with the
+  `z_probe` set on `[AFC_Toolchanger]` and saves the `gcode_z_offset` values. The cartographer
+  touch probe, the beacon contact probe and a klipper `[probe]` such as the Voron Tap are
+  supported.
 - `AFC_SET_ACTIVE_TOOL EXTRUDER=<name or none>` tells an atc unit which tool is mounted, without
   moving.
 - `AFC_VERIFY_TOOL_DETECTED` logs a passing check as debug, shown in the console with `debug: True`.
