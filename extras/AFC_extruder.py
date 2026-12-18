@@ -228,6 +228,11 @@ class AFCExtruderStats:
 class AFCExtruder:
     common_error = "[{}] not found in config file for {}"
     def __init__(self, config: ConfigWrapper) -> None:
+        """
+        Reads the extruder config and sets up the tool and its virtual lane.
+
+        :param config: AFC_extruder config section
+        """
         self.printer:Printer = config.get_printer()
         buttons         = self.printer.load_object(config, 'buttons')
         self.afc: afc   = self.printer.load_object(config, 'AFC')
@@ -441,6 +446,8 @@ class AFCExtruder:
         """
         Tool number taken from the toolhead extruder name, `extruder` is 0 and `extruder3` is 3.
         Falls back to 0 if the name has no number.
+
+        :return int: Tool number of the extruder
         """
         if self.th_extruder_name == "extruder":
             return 0
@@ -666,7 +673,7 @@ class AFCExtruder:
                 )
                 raise error(error_msg)
 
-    def handle_connect(self):
+    def handle_connect(self) -> None:
         """
         Handle the connection event.
         This function is called when the printer connects. It looks up AFC info
@@ -1123,7 +1130,7 @@ class AFCExtruder:
         current_temp, target_temp = heater.get_temp(eventtime)
 
         if target_temp <= 0:
-            self._cancel_temp_wait()
+            self._cancel_temp_wait(gcmd="callback")
             return self.reactor.NEVER
 
         if (current_temp >= target_temp - self.afc.temp_wait_tolerance
@@ -1152,15 +1159,17 @@ class AFCExtruder:
 
         return self.reactor.monotonic() + 1
 
-    def _cancel_temp_wait(self) -> None:
+    def _cancel_temp_wait(self, gcmd: AFCGcmd) -> None:
         """
         Cancels a load or unload that is waiting for the hotend after its heater was turned off.
         The lane and the virtual sensor go back to the state from before the sequence started.
+
+        :param gcmd: command context the lane state changes are run through
         """
         loaded_before = self.current_move_distance < 0
         action = "unload" if loaded_before else "load"
         self.load_active = False
-        self._set_standalone_lane_states(loaded_before, gcmd="callback")
+        self._set_standalone_lane_states(loaded_before, gcmd=gcmd)
         self._apply_virtual_tool_start_state(loaded_before)
         if self.tool_start == "virtual":
             self.tc_lane._load_state = self.tc_lane.prep_state = loaded_before
@@ -1470,7 +1479,13 @@ class AFCExtruder:
         if not success:
             raise gcmd.error(error_string)
 
-    def get_status(self, eventtime=None):
+    def get_status(self, eventtime: Optional[float] = None) -> Dict[str, Any]:
+        """
+        Status of the extruder for the klipper status object.
+
+        :param eventtime: Event time of the status request, unused here
+        :return Dict[str, Any]: Extruder values and toolchanger tool state
+        """
         self.response = {}
         self.response['tool_stn'] = self.tool_stn
         self.response['tool_stn_unload'] = self.tool_stn_unload

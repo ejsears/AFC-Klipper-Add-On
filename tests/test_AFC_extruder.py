@@ -1275,7 +1275,7 @@ def _make_real_extruder(name="extruder"):
     return _make_afc_extruder_as_standalone(name)
 
 
-# ── toolchanger tool state ────────────────────────────────────────────────────
+# toolchanger tool state
 
 def _make_tc_unit_obj(active_tool=None, native_swap=True):
     unit = MagicMock()
@@ -1508,7 +1508,7 @@ class TestOnShuttle_WithDetectionPin:
         assert ext.on_shuttle() is False
 
 
-# ── klipper-toolchanger tools (backend: ktc), restored from before native toolchanging ──
+# klipper-toolchanger tools (backend: ktc), restored from before native toolchanging
 # Sentinel value that mirrors the real DETECT_PRESENT constant
 _DETECT_PRESENT = "mounted"
 _DETECT_ABSENT  = "absent"
@@ -1549,7 +1549,7 @@ def _tool_without_detect_state():
     return MagicMock(spec=[])
 
 
-# ── klipper-toolchanger tool with detect_state (backend: ktc) ────────────────
+# klipper-toolchanger tool with detect_state (backend: ktc)
 
 class TestOnShuttle_WithDetectState:
     """tool_obj carries detect_state; result depends on sensor or tool selection."""
@@ -1646,7 +1646,7 @@ class TestOnShuttle_WithDetectStateOld:
         ext.tool_obj.main_toolchanger.get_selected_tool.assert_called_once()
 
 
-# ── klipper-toolchanger tool without detect_state ────────────────────────────
+# klipper-toolchanger tool without detect_state
 
 class TestOnShuttle_WithoutDetectState:
     """tool_obj present but no detect_state attr → returns False."""
@@ -2663,7 +2663,7 @@ class TestRestoreVirtualToolStart:
         assert ext.tc_lane._load_state is True
         ext._apply_virtual_tool_start_state.assert_called_once_with(True)
 
-# ── native toolchanger config (real __init__) ─────────────────────────────────
+# native toolchanger config (real __init__)
 
 def _make_tool_config_extruder(values=None, tc_values=None, with_tc_section=True):
     """Build an AFCExtruder for toolchanger unit `Tools` through its real __init__."""

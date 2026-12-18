@@ -1385,7 +1385,7 @@ class afc:
         self.current_state = State.IDLE
         self.position_saved = False
 
-    def save_vars(self):
+    def save_vars(self) -> None:
         """
         save_vars function saves lane variables to var file and prints with indents to
                   make it more readable for users
@@ -3112,7 +3112,7 @@ class afc:
         self.cmd_AFC_M109(gcmd, wait=False)
 
     cmd_AFC_M109_help = "Set extruder temperature and wait for it to reach the target"
-    def cmd_AFC_M109(self, gcmd, wait=True):
+    def cmd_AFC_M109(self, gcmd: GCodeCommand, wait: bool = True) -> None:
         """
         Overrides Klipper's default M109 command to set extruder temperature and wait for it to be reached.
         Extends klippers default behavior by adding support for tool number (T) and deadband (D) parameters.

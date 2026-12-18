@@ -41,7 +41,7 @@ def _make_extruder_for_toolchanger(toolchanger, afc_name="e0", extruder_name="ex
     return extruder
 
 
-# ── system_Test ──────────────────────────────────────────────────────────────
+# system_Test
 
 def _make_lane_for_system_test(name="lane1", tcmd="T0"):
     lane = MagicMock()
@@ -60,7 +60,8 @@ class TestSystemTest:
     def test_returns_true(self):
         tool = _make_toolchanger()
         lane = _make_lane_for_system_test()
-        result = tool.system_Test(lane, delay=0, assignTcmd=False, enable_movement=True, gcmd=_build_gcmd())
+        result = tool.system_Test(lane, delay=0, assignTcmd=False, enable_movement=True,
+                                  gcmd=_build_gcmd())
         assert result is True
 
     def test_assign_tcmd_true_calls_tcmd_assign(self):
@@ -149,7 +150,7 @@ class TestSystemTest:
         assert raw_msgs == ["lane1 tool cmd: T0  "]
 
 
-# ── _increase_unselect ───────────────────────────────────────────────────────
+# _increase_unselect
 
 class TestIncreaseUnselect:
     def test_increases_count_when_current_extruder_present(self):
@@ -171,7 +172,7 @@ class TestIncreaseUnselect:
         tool._increase_unselect()
 
 
-# ── move_to_hub / move_to_load / load_then_home ───────────────────────────────
+# move_to_hub / move_to_load / load_then_home
 # These are static overrides of AFC_unit's move interface for toolchangers,
 # which don't actually move a stepper -- the toolchanger performs moves via
 # tool_swap()/SELECT_TOOL instead. They always report success with 0 distance.
@@ -201,7 +202,7 @@ class TestLoadThenHome:
         assert result == (True, 0, AFCMoveWarning.NONE)
 
 
-# ── __init__ ─────────────────────────────────────────────────────────────────
+# __init__
 
 def _make_config_for_init(name="AFC_Toolchanger my_tc", values=None):
     from tests.conftest import MockConfig, MockPrinter, MockAFC
@@ -243,7 +244,7 @@ class TestAfcKtcInit:
         assert "AFC_SET_TOOLHEAD_LED" in names
 
 
-# ── load_config_prefix / load_config ────────────────────────────────────────
+# load_config_prefix / load_config
 
 class TestLoadConfigPrefix:
     def test_returns_a_klipper_toolchanger_unit(self):
@@ -313,7 +314,8 @@ class TestcmdAFCSelectTool:
         tool.cmd_AFC_SELECT_TOOL(gcmd)
         tool.tool_swap.assert_not_called()
         error_msg = [m for lvl, m in tool.logger.messages if lvl == "error"]
-        assert any(f"Tool '{key_tool}' does not have a valid 'tc_lane' attribute." in m for m in error_msg)
+        missing = f"Tool '{key_tool}' does not have a valid 'tc_lane' attribute."
+        assert any(missing in m for m in error_msg)
 
     def test_invalid_tool_name_does_not_touch_status(self):
         """When the TOOL key doesn't resolve to any known tool, no status
@@ -332,7 +334,7 @@ class TestcmdAFCSelectTool:
         assert extruder.status is sentinel
 
 
-# ── cmd_AFC_UNSELECT_TOOL ───────────────────────────────────────────────────
+# cmd_AFC_UNSELECT_TOOL
 
 def _make_toolchanger_for_unselect(current_extruder=None, current_lane=None):
     tool = _make_toolchanger()
@@ -556,7 +558,7 @@ class TestCmdAFCUnselectTool:
         tool.afc.spool.set_active_spool.assert_called_once_with('')
 
 
-# ── tool_swap ────────────────────────────────────────────────────────────────
+# tool_swap
 
 def _make_toolchanger_for_tool_swap():
     # Real __init__ already wires self.function = self.afc.function (see
@@ -802,7 +804,7 @@ class TestToolSwap:
         assert tool.afc.homing_position is not tool.afc.gcode_move.homing_position
 
 
-# ── cmd_AFC_SET_TOOLHEAD_LED ────────────────────────────────────────────────
+# cmd_AFC_SET_TOOLHEAD_LED
 
 def _make_gcmd_for_set_toolhead_led(mapping="T0", turn_on=1):
     return _build_gcmd({"MAP": mapping, "TURN_ON": turn_on})

@@ -1,4 +1,4 @@
-# AFCProject Automated Filament Changer Software
+# AFCProject Automated Filament Changer
 #
 # Copyright (C) 2026 AFCProject
 #
@@ -218,7 +218,9 @@ class AfcAtc(AfcToolchanger):
         """
         tool_key = gcmd.get("EXTRUDER", "")
         no_tool = tool_key.lower() == "none"
-        tool = None if no_tool else self._find_tool(tool_key) if tool_key else None
+        tool = None
+        if not no_tool:
+            tool = self._find_tool(tool_key)
         if self.swapping:
             error_str = "Can't set the active tool during a tool change"
             raise gcmd.error(error_str)

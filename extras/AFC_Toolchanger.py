@@ -58,6 +58,12 @@ def sort_lanes_by_tool(lanes: Dict[str, AFCLane]) -> Dict[str, AFCLane]:
     :return Dict[str, AFCLane]: The same lanes in tool number order
     """
     def order(item: Tuple[str, AFCLane]) -> Tuple[int, List[Union[int, str]]]:
+        """
+        Sort key of a lane, its tool number then its natural name order.
+
+        :param item: lane name and lane object
+        :return Tuple[int, List[Union[int, str]]]: Sort key
+        """
         extruder = getattr(item[1], "extruder_obj", None)
         number = extruder.tool_number if extruder is not None else NO_TOOL_NUMBER
         return (number, natural_sort_key(item[0]))
@@ -114,6 +120,11 @@ class AfcToolchanger(afcUnit):
     activate_after_pickup = False
 
     def __init__(self, config: ConfigWrapper) -> None:
+        """
+        Reads the toolchanger config and registers its gcode commands.
+
+        :param config: AFC_Toolchanger config section
+        """
         super().__init__(config)
         self.type = config.get("type", "Toolchanger")
         self.logo       = '<span class=success--text>Toolchanger Ready\n</span>'
@@ -394,7 +405,7 @@ class AfcToolchanger(afcUnit):
     cmd_AFC_SELECT_TOOL_options = {
         "TOOL": {"type": "string", "default": "extruder"}
     }
-    def cmd_AFC_SELECT_TOOL(self, gcmd: GCodeCommand):
+    def cmd_AFC_SELECT_TOOL(self, gcmd: GCodeCommand) -> None:
         """
         Select's tool based off passed in extruder name. A failed swap is reported and then
         raised, so a calling macro stops like it does with klipper-toolchanger.
@@ -423,7 +434,7 @@ class AfcToolchanger(afcUnit):
             self.logger.error(f"Key:{tool_key} invalid for TOOL")
 
     cmd_AFC_UNSELECT_TOOL_help = "Unselects and docks current tool on shuttle"
-    def cmd_AFC_UNSELECT_TOOL(self, gcmd: GCodeCommand):
+    def cmd_AFC_UNSELECT_TOOL(self, gcmd: GCodeCommand) -> None:
         """
         Unselects the current tool and docks it, using the tool's dropoff_gcode or custom_unselect.
         A failed dock is reported and then raised, so a calling macro stops like it does with

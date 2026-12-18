@@ -1010,7 +1010,7 @@ class TestCustomSwap:
         assert tool.logger.messages == [("info", "Running custom select: MY_CUSTOM_SWAP")]
 
 
-# ── native toolchanger helpers ───────────────────────────────────────────────
+# native toolchanger helpers
 
 TEMPLATE_NAMES = ("pickup_gcode", "dropoff_gcode", "before_change_gcode", "after_change_gcode")
 
@@ -1067,7 +1067,7 @@ def _record_events(tool, lane=None):
     return events
 
 
-# ── AFCToolGcodeTransform ────────────────────────────────────────────────────
+# AFCToolGcodeTransform
 
 def _make_transform(tool=None, position=None):
     transform = AFCToolGcodeTransform()
@@ -1135,7 +1135,7 @@ class TestAFCToolGcodeTransformGetPosition:
         assert landed["b"] == pytest.approx([51.2, 59.3, 10.3, 0.0])
 
 
-# ── __init__ (native toolchanger additions) ──────────────────────────────────
+# __init__ (native toolchanger additions)
 
 class TestAfcToolchangerInitNative:
     def test_registers_verify_tool_detected_command(self):
@@ -1159,7 +1159,7 @@ class TestAfcToolchangerInitNative:
         assert tool.transform.tool is None
 
 
-# ── handle_connect ───────────────────────────────────────────────────────────
+# handle_connect
 
 class TestHandleConnect:
     def test_raises_when_klipper_toolchanger_is_loaded(self):
@@ -1179,7 +1179,7 @@ class TestHandleConnect:
         assert tool.afc.units["my_tc"] is tool
 
 
-# ── handle_ready ─────────────────────────────────────────────────────────────
+# handle_ready
 
 class TestHandleReady:
     def test_no_tools_installs_nothing(self):
@@ -1345,7 +1345,7 @@ class TestSortLanesByToolMethod:
         assert list(tool.lanes) == ["extruder", "extruder1"]
 
 
-# ── _unit_tools / detection ──────────────────────────────────────────────────
+# _unit_tools / detection
 
 class TestUnitTools:
     def test_only_tools_of_this_unit(self):
@@ -1558,7 +1558,7 @@ class TestNoteDetectChange:
         assert tool.active_tool is None
 
 
-# ── get_status ───────────────────────────────────────────────────────────────
+# get_status
 
 class TestGetStatus:
     def test_idle_unit_status(self):
@@ -1609,7 +1609,7 @@ class TestGetStatus:
         assert status["tool_numbers"] == [0, 1, 3]
 
 
-# ── _find_tool ───────────────────────────────────────────────────────────────
+# _find_tool
 
 class TestFindTool:
     def test_by_toolhead_extruder_name(self):
@@ -1628,7 +1628,7 @@ class TestFindTool:
         assert tool._find_tool("e9") is None
 
 
-# ── _start_position ──────────────────────────────────────────────────────────
+# _start_position
 
 class TestStartPosition:
     def test_no_tool_is_gcode_position_plus_homing_origin(self):
@@ -1643,7 +1643,7 @@ class TestStartPosition:
         assert tool._start_position(ext) == pytest.approx({"X": 11.5, "Y": 21.75, "Z": 5.3})
 
 
-# ── _run_template ────────────────────────────────────────────────────────────
+# _run_template
 
 class TestRunTemplate:
     def test_renders_with_full_context_and_runs_result(self):
@@ -1673,7 +1673,7 @@ class TestRunTemplate:
         assert template.render.call_args.args[0]["printer"] == "mine"
 
 
-# ── _verify_detected ─────────────────────────────────────────────────────────
+# _verify_detected
 
 class TestVerifyDetected:
     def test_waits_for_moves_and_sensors_before_checking(self):
@@ -1724,7 +1724,7 @@ class TestVerifyDetected:
         assert str(exc_info.value) == "Expected tool None but detected e0"
 
 
-# ── cmd_AFC_VERIFY_TOOL_DETECTED ─────────────────────────────────────────────
+# cmd_AFC_VERIFY_TOOL_DETECTED
 
 class TestCmdAFCVerifyToolDetected:
     def test_does_nothing_without_detection(self):
@@ -1814,7 +1814,7 @@ class TestCmdAFCVerifyToolDetected:
         assert tool.logger.messages == []
 
 
-# ── cmd_AFC_LOG ──────────────────────────────────────────────────────────────
+# cmd_AFC_LOG
 
 class TestCmdAFCLog:
     def test_registers_afc_log_command(self):
@@ -1853,7 +1853,7 @@ class TestCmdAFCLog:
         assert tool.logger.messages == []
 
 
-# ── _native_swap ─────────────────────────────────────────────────────────────
+# _native_swap
 
 class TestNativeSwap:
     def _setup(self, old_offsets=(0.0, 0.0, 0.0), new_offsets=(1.0, 2.0, 0.5)):
@@ -2202,7 +2202,7 @@ class TestNativeSwap:
             [51.2, 59.3, 10.3, 0.0])
 
 
-# ── _recover_from_swap_error ─────────────────────────────────────────────────
+# _recover_from_swap_error
 
 class TestRecoverFromSwapError:
     def test_saved_state_is_restored(self):
@@ -2257,7 +2257,7 @@ class TestRecoverFromSwapError:
         assert tool.active_tool is None
 
 
-# ── part fans ────────────────────────────────────────────────────────────────
+# part fans
 
 def _make_fan_tool(toolchanger, name="e0", th_name="extruder", number=0, fan_name="T0_partfan",
                    speed=0.0):
@@ -2593,7 +2593,7 @@ def _exec_afc_toolchanger_with_blocked_dependency(blocked_module_name):
 
 
 class TestModuleImportGuard:
-    """Covers the four module-level `try/except: raise error(...)` guards in
+    """Covers the module-level `try/except: raise error(...)` guards in
     AFC_Toolchanger.py, one per dependency import."""
 
     def test_afc_utils_import_failure_raises_configparser_error(self):
@@ -2626,8 +2626,15 @@ class TestModuleImportGuard:
             "Error trying to import AFC_lane, please rerun install-afc.sh"
         )
 
+    def test_afc_z_probe_import_failure_raises_configparser_error(self):
+        with pytest.raises(configparser.Error) as exc_info:
+            _exec_afc_toolchanger_with_blocked_dependency("extras.AFC_z_probe")
+        assert str(exc_info.value).startswith(
+            "Error trying to import AFC_z_probe, please rerun install-afc.sh"
+        )
 
-# ── z probe ──────────────────────────────────────────────────────────────────
+
+# z probe
 
 Z_PROBE_VALUES = {"z_probe": "cartographer", "z_probe_x": 175, "z_probe_y": 160}
 

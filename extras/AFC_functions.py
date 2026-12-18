@@ -724,7 +724,7 @@ class afcFunction:
         # self.reactor.update_timer( self.activate_extruder_cb, self.reactor.monotonic() + 5 )
         self.handle_activate_extruder(0, gcmd="sub_command")
 
-    def handle_activate_extruder(self, eventtime, gcmd: AFCGcmd):
+    def handle_activate_extruder(self, eventtime: float, gcmd: AFCGcmd) -> None:
         """
         Syncs lane motors, buffers and leds to the lane loaded in the active toolhead extruder.
 
